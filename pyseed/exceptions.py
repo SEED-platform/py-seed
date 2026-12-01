@@ -56,6 +56,13 @@ class SEEDError(APIClientError):
         super().__init__(error, service="SEED", url=url, caller=caller, verb=verb, status_code=status_code, **kwargs)
 
 
+class InvalidGeometryError(TypeError, ValueError):
+    """Raised when GeoJSON geometry or coordinates have the wrong type.
+
+    Subclasses ValueError as well as TypeError so callers that caught the
+    ValueError raised by earlier py-seed releases keep working."""
+
+
 class SEEDVersionError(Exception):
     """Raised when a py-seed method requires a newer SEED backend version than the
     connected instance reports (via ``/api/version/``)."""

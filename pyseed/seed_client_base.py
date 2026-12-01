@@ -181,9 +181,6 @@ class SEEDBaseClient(JSONAPI):
     :type config_urls_key: str
     """
 
-    # pylint:disable=too-few-public-methods,too-many-arguments
-    # pylint:disable=too-many-instance-attributes
-
     def __init__(
         self,
         org_id,
@@ -408,13 +405,11 @@ class SEEDBaseClient(JSONAPI):
 
 
 # SEEDClient Mixins, used to add CRUD Methods
-# These should be used with SEEDClient as they rely on its methods
+# These subclass SEEDBaseClient because they rely on its methods
 
 
-class CreateMixin:
+class CreateMixin(SEEDBaseClient):
     """Add _post methods"""
-
-    # pylint:disable=too-few-public-methods
 
     def post(self, endpoint=None, data_name=None, **kwargs):
         """
@@ -432,7 +427,7 @@ class CreateMixin:
         endpoint = _set_default(self, "endpoint", endpoint)
         data_name = _set_default(self, "data_name", data_name, required=False)
         if "/" not in endpoint and endpoint not in self.urls:
-            raise Exception(f"Unknown endpoint: {endpoint}")
+            raise ValueError(f"Unknown endpoint: {endpoint}")
         url = self._get_endpoint_url(endpoint)
         if not url.endswith("/"):
             url = url + "/"
@@ -442,10 +437,8 @@ class CreateMixin:
         return self._get_result(response, data_name=data_name, **kwargs)
 
 
-class ReadMixin:
+class ReadMixin(SEEDBaseClient):
     """Add get &  list method"""
-
-    # pylint:disable=too-few-public-methods
 
     def get(self, pk, endpoint=None, data_name=None, **kwargs):
         """
@@ -493,10 +486,8 @@ class ReadMixin:
         return self._get_result(response, data_name=data_name, **kwargs)
 
 
-class UpdateMixin:
+class UpdateMixin(SEEDBaseClient):
     """Add _put & _patch methods"""
-
-    # pylint:disable=too-few-public-methods,redefined-builtin
 
     def put(self, pk, endpoint=None, data_name=None, **kwargs):
         """
@@ -540,10 +531,8 @@ class UpdateMixin:
         return self._get_result(response, data_name=data_name, **kwargs)
 
 
-class DeleteMixin:
+class DeleteMixin(SEEDBaseClient):
     """Add _delete methods"""
-
-    # pylint:disable=too-few-public-methods,redefined-builtin
 
     def delete(self, pk, endpoint=None, data_name=None, **kwargs):
         """
@@ -555,7 +544,6 @@ class DeleteMixin:
 
         :returns: None
         """
-        # pylint:disable=no-member
         url_args = kwargs.pop("url_args", None)
         kwargs = self._set_params(kwargs)
         endpoint = _set_default(self, "endpoint", endpoint)
@@ -576,8 +564,6 @@ class SEEDReadOnlyClient(ReadMixin, UserAuthMixin, SEEDBaseClient):
 class SEEDReadWriteClient(CreateMixin, ReadMixin, UpdateMixin, DeleteMixin, UserAuthMixin, SEEDBaseClient):
     """Client with full CRUD Methods"""
 
-    # pylint:disable=too-many-ancestors
-
 
 class SEEDOAuthReadOnlyClient(ReadMixin, OAuthMixin, SEEDBaseClient):
     """Read Ony Client"""
@@ -585,5 +571,3 @@ class SEEDOAuthReadOnlyClient(ReadMixin, OAuthMixin, SEEDBaseClient):
 
 class SEEDOAuthReadWriteClient(CreateMixin, ReadMixin, UpdateMixin, DeleteMixin, OAuthMixin, SEEDBaseClient):
     """Client with full CRUD Methods"""
-
-    # pylint:disable=too-many-ancestors

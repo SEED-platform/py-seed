@@ -25,8 +25,13 @@ repos:
       - id: prettier
         args: [--no-error-on-unmatched-pattern]
         types_or: [css, yaml, markdown, html, scss, javascript, json]
+  - repo: https://github.com/astral-sh/ty-pre-commit
+    rev: v1.0.0
+    hooks:
+      - id: ty
+        args: [--locked]
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.20
+    rev: v0.17.6
     hooks:
       # Run the linter
       - id: ruff

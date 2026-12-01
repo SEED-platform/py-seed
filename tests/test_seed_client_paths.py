@@ -5,7 +5,8 @@ from unittest import mock
 
 import pytest
 
-from pyseed.seed_client import SeedClient, SeedClientWrapper
+from pyseed.seed_client import SeedClientWrapper
+from tests.mocks import MockedSeedClient
 
 
 def test_read_connection_config_file_accepts_string_path(tmp_path: Path) -> None:
@@ -17,7 +18,7 @@ def test_read_connection_config_file_accepts_string_path(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("method_name", ["retrieve_portfolio_manager_property", "retrieve_portfolio_manager_meters"])
-def test_portfolio_manager_downloads_accept_string_destination(seed_client: SeedClient, tmp_path: Path, method_name: str) -> None:
+def test_portfolio_manager_downloads_accept_string_destination(seed_client: MockedSeedClient, tmp_path: Path, method_name: str) -> None:
     seed_client.client.post.return_value = b"spreadsheet contents"
     destination = tmp_path / f"{method_name}.xlsx"
 
@@ -37,7 +38,7 @@ def test_portfolio_manager_downloads_accept_string_destination(seed_client: Seed
     assert destination.read_bytes() == b"spreadsheet contents"
 
 
-def test_update_access_level_instances_accepts_path(seed_client: SeedClient, tmp_path: Path) -> None:
+def test_update_access_level_instances_accepts_path(seed_client: MockedSeedClient, tmp_path: Path) -> None:
     seed_client.client.org_id = 42
     seed_client.client.post.return_value = {"progress_key": "progress-key"}
     seed_client.track_progress_result = mock.MagicMock(return_value={"status": "success", "progress": 100})

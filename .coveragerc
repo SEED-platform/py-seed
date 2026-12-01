@@ -7,7 +7,6 @@ source =
     yamlconf
 omit =
     *tox*
-    setup.py
     *test*
 
 [report]

@@ -5,8 +5,11 @@ copyright (c) 2016 Earth Advantage. All rights reserved.
 Functionality for calls to external APIs"""
 
 import re
+from collections.abc import Callable
+from typing import Any
 
 import requests
+import requests.auth
 
 from pyseed.exceptions import APIClientError
 
@@ -30,10 +33,7 @@ class BaseAPI:
     Base class for API Calls
     """
 
-    # pylint: disable=too-few-public-methods, too-many-instance-attributes
-
     def __init__(self, url=None, use_ssl=True, timeout=None, use_json=False, use_auth=False, auth=None, **kwargs):
-        # pylint: disable=too-many-arguments
         """Set url,api key, auth usage, ssl usage, timeout etc.
 
         :param url: url to use, http(s):// can be omitted, an error will
@@ -110,14 +110,13 @@ class BaseAPI:
 
     def check_call_success(self, response):
         """Return true if api call was successful."""
-        # pylint: disable=no-self-use, no-member
         return response.status_code == requests.codes.ok
 
     def _get(self, url=None, use_ssl=None, **kwargs):
         """Internal method to make api calls using GET."""
         url = self._construct_url(url, use_ssl=use_ssl)
         params = self._construct_payload(kwargs)
-        payload = {"timeout": self.timeout, "headers": params.pop("headers", None)}
+        payload: dict[str, Any] = {"timeout": self.timeout, "headers": params.pop("headers", None)}
         if params:
             payload["params"] = params
         if self.auth:  # pragma: no cover
@@ -132,7 +131,7 @@ class BaseAPI:
         if not params:
             params = {}
         params = self._construct_payload(params)
-        payload = {"timeout": self.timeout, "headers": params.pop("headers", None)}
+        payload: dict[str, Any] = {"timeout": self.timeout, "headers": params.pop("headers", None)}
         if params:
             payload["params"] = params
         if files:
@@ -170,7 +169,7 @@ class BaseAPI:
         if not params:
             params = {}
         params = self._construct_payload(params)
-        payload = {"timeout": self.timeout, "headers": params.pop("headers", None)}
+        payload: dict[str, Any] = {"timeout": self.timeout, "headers": params.pop("headers", None)}
         if params:
             payload["params"] = params
         if files:  # pragma: no cover
@@ -206,7 +205,7 @@ class BaseAPI:
         if not params:
             params = {}
         params = self._construct_payload(params)
-        payload = {"timeout": self.timeout, "headers": params.pop("headers", None)}
+        payload: dict[str, Any] = {"timeout": self.timeout, "headers": params.pop("headers", None)}
         if params:
             payload["params"] = params
         if files:
@@ -240,7 +239,7 @@ class BaseAPI:
         """Internal method to make api calls using DELETE."""
         url = self._construct_url(url, use_ssl=use_ssl)
         params = self._construct_payload(kwargs)
-        payload = {"timeout": self.timeout, "headers": params.pop("headers", None)}
+        payload: dict[str, Any] = {"timeout": self.timeout, "headers": params.pop("headers", None)}
         if params:
             payload["params"] = params
         if self.auth:  # pragma: no cover
@@ -255,27 +254,23 @@ class JSONAPI(BaseAPI):
     Base class for Json API Calls. See BaseAPI for documentation.
     """
 
-    # pylint: disable=too-few-public-methods, too-many-arguments
-
     def __init__(self, url=None, use_ssl=True, timeout=None, use_auth=False, auth=None, **kwargs):
         super().__init__(url=url, use_ssl=use_ssl, timeout=timeout, use_json=True, use_auth=use_auth, auth=auth, **kwargs)
 
 
-class UserAuthMixin:
+class UserAuthMixin(BaseAPI):
     """
     Mixin to provide basic or digest api client authentication via username
     and password(or api_key)."""
 
-    # pylint:disable=too-few-public-methods
-
     def _get_auth(self):
         """Get basic or digest auth by username/password"""
-        username = getattr(self, "username", None)
-        password = getattr(self, "password", None)
+        username = getattr(self, "username", "")
+        password = getattr(self, "password", "")
         # support using api_key as password in basic auth
         # as used by SEED (if supplied as api_key not password)
         if not password:
-            password = getattr(self, "api_key", None)
+            password = getattr(self, "api_key", "")
         if getattr(self, "auth_method", None) == "digest":
             auth = requests.auth.HTTPDigestAuth(username, password)
         else:
@@ -295,7 +290,7 @@ class UserAuthMixin:
         return super()._construct_payload(params)
 
 
-class OAuthMixin:
+class OAuthMixin(BaseAPI):
     """
     Mixin to provide api client authentication via OAuth access tokens based
     on the JWTGrantClient found in jwt-oauth2lib.
@@ -304,11 +299,15 @@ class OAuthMixin:
     """
 
     _token_type = "Bearer"  # noqa: S105
-    oauth_client = None
+    oauth_client: Callable[..., Any] | None = None
 
     def _get_access_token(self):
         """Generate OAuth access token"""
+        if self.oauth_client is None:
+            raise APIClientError("oauth_client must be set to generate an access token")
         private_key_file = getattr(self, "private_key_location", None)
+        if not private_key_file:
+            raise APIClientError("private_key_location must be set to generate an access token")
         client_id = getattr(self, "client_id", None)
         username = getattr(self, "username", None)
         with open(private_key_file) as pk_file:

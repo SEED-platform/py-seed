@@ -1,7 +1,16 @@
+from typing import Any
+
 import pytest
 
 from pyseed.exceptions import SEEDVersionError
 from pyseed.seed_client import SeedClient
+
+
+def _seed_client_with(api_client: Any) -> SeedClient:
+    """Build a SeedClient around a duck-typed API client double, skipping __init__."""
+    client = SeedClient.__new__(SeedClient)
+    client.client = api_client
+    return client
 
 
 def test_resolve_result_column_ignores_trailing_seed_column_ids() -> None:
@@ -97,9 +106,8 @@ def test_get_property_column_summary_by_cycle_calls_properties_column_summary_en
             self.calls.append(kwargs)
             return {"status": "success", "stats": []}
 
-    client = SeedClient.__new__(SeedClient)
     fake_api_client = FakeClient()
-    client.client = fake_api_client
+    client = _seed_client_with(fake_api_client)
     client.cycle_id = 99
     client._cached_seed_version = (3, 4, 1)
 
@@ -128,9 +136,8 @@ def test_get_property_column_summary_by_cycle_defaults_column_names_to_all() -> 
             self.calls.append(kwargs)
             return {"status": "success", "stats": []}
 
-    client = SeedClient.__new__(SeedClient)
     fake_api_client = FakeClient()
-    client.client = fake_api_client
+    client = _seed_client_with(fake_api_client)
     client.cycle_id = 99
     client._cached_seed_version = (3, 4, 1)
 
@@ -140,8 +147,7 @@ def test_get_property_column_summary_by_cycle_defaults_column_names_to_all() -> 
 
 
 def test_get_property_column_summary_by_cycle_raises_seed_version_error_when_too_old() -> None:
-    client = SeedClient.__new__(SeedClient)
-    client.client = None
+    client = _seed_client_with(None)
     client._cached_seed_version = (3, 3, 2)
 
     with pytest.raises(SEEDVersionError):
@@ -149,8 +155,7 @@ def test_get_property_column_summary_by_cycle_raises_seed_version_error_when_too
 
 
 def test_get_property_column_summary_by_cycle_raises_seed_version_error_when_not_strictly_newer() -> None:
-    client = SeedClient.__new__(SeedClient)
-    client.client = None
+    client = _seed_client_with(None)
     # 3.4.0 itself does not satisfy the exclusive "> 3.4.0" requirement.
     client._cached_seed_version = (3, 4, 0)
 
@@ -167,9 +172,8 @@ def test_get_property_column_stats_by_cycle_delegates_to_column_summary() -> Non
             self.calls.append(kwargs)
             return {"status": "success", "stats": []}
 
-    client = SeedClient.__new__(SeedClient)
     fake_api_client = FakeClient()
-    client.client = fake_api_client
+    client = _seed_client_with(fake_api_client)
     client.cycle_id = 77
     client._cached_seed_version = (3, 4, 1)
 
@@ -189,13 +193,13 @@ def test_get_site_eui_benchmark_data_uses_server_default_for_json() -> None:
             self.calls.append(kwargs)
             return {"status": "success", "dataset": "category", "data": []}
 
-    client = SeedClient.__new__(SeedClient)
     fake_api_client = FakeClient()
-    client.client = fake_api_client
+    client = _seed_client_with(fake_api_client)
     client._cached_seed_version = (3, 4, 1)
 
     result = client.get_site_eui_benchmark_data(dataset="category")
 
+    assert isinstance(result, dict)
     assert result["status"] == "success"
     assert fake_api_client.calls[0]["endpoint"] == "benchmark_data_site_eui"
     assert fake_api_client.calls[0]["data_name"] == "all"
@@ -212,9 +216,8 @@ def test_get_site_eui_benchmark_data_decodes_csv_content() -> None:
             self.calls.append(kwargs)
             return {"status": "success", "content": b"a,b\n1,2\n"}
 
-    client = SeedClient.__new__(SeedClient)
     fake_api_client = FakeClient()
-    client.client = fake_api_client
+    client = _seed_client_with(fake_api_client)
     client._cached_seed_version = (3, 4, 1)
 
     result = client.get_site_eui_benchmark_data(dataset="subcategory", output_format="csv")
@@ -225,8 +228,7 @@ def test_get_site_eui_benchmark_data_decodes_csv_content() -> None:
 
 
 def test_get_site_eui_benchmark_data_raises_seed_version_error_when_not_strictly_newer() -> None:
-    client = SeedClient.__new__(SeedClient)
-    client.client = None
+    client = _seed_client_with(None)
     # 3.4.0 itself does not satisfy the exclusive "> 3.4.0" requirement.
     client._cached_seed_version = (3, 4, 0)
 

@@ -74,10 +74,11 @@ class SeedClientWrapper:
             connection_config_filepath (str | Path, optional): path to the parameters (JSON file). Defaults to None.
 
         Raises:
-            Exception: SeedClientWrapper
+            ValueError: if neither connection_params nor connection_config_filepath is given
+            FileNotFoundError: if connection_config_filepath does not exist
         """
         if not connection_params and not connection_config_filepath:
-            raise Exception("Must provide either connection_params or connection_config_filepath")
+            raise ValueError("Must provide either connection_params or connection_config_filepath")
 
         # favor the connection params over the config file
         self.payload = {}
@@ -113,7 +114,7 @@ class SeedClientWrapper:
         """
         filepath = Path(filepath)
         if not filepath.exists():
-            raise Exception(f"Cannot find connection config file: {filepath!s}")
+            raise FileNotFoundError(f"Cannot find connection config file: {filepath!s}")
 
         connection_params = None
         with open(filepath) as f:
@@ -274,7 +275,7 @@ class SeedClient(SeedClientWrapper):
         )
         return orgs
 
-    def get_user_id(self, username: str) -> None | int:
+    def get_user_id(self, username: str) -> int | None:
         """Get the user ID for the given username
 
         Args:
@@ -333,9 +334,12 @@ class SeedClient(SeedClientWrapper):
                         "organization": org,
                     }
                 else:
-                    raise Exception(f"Organization '{org_name}' already exists")
+                    raise ValueError(f"Organization '{org_name}' already exists")
 
-        user_id = self.get_user_id(self.client.username)
+        username = self.client.username
+        if not username:
+            raise ValueError("A username is required to create an organization")
+        user_id = self.get_user_id(username)
 
         payload = {
             "user_id": user_id,
@@ -344,7 +348,9 @@ class SeedClient(SeedClientWrapper):
         org = self.client.post(endpoint="organizations", json=payload)
         return org
 
-    def get_buildings(self, filters: dict = {}) -> list[dict]:
+    def get_buildings(self, filters: dict | None = None) -> list[dict]:
+        if filters is None:
+            filters = {}
         total_qry = self.client.list(endpoint="properties", data_name="pagination", per_page=100)
 
         # step through each page of the results
@@ -684,7 +690,7 @@ class SeedClient(SeedClientWrapper):
             key=lambda column: (-column["count"], str(column.get("display_name") or column.get("column_name") or "")),
         )
 
-        matches = []
+        matches: list[dict[str, Any]] = []
         for column in enriched_stats:
             score, matched_names = cls._column_match_score(column, search_names)
             if score == 0:
@@ -1031,7 +1037,7 @@ class SeedClient(SeedClientWrapper):
         name: str,
         inventory_type: str = "Property",
         profile_location: str = "List View Profile",
-        columns: list = [],
+        columns: list | None = None,
     ) -> dict:
         """Create a column list profile with the given name and columns. This method will check if the name already exists, and if it does, will
         return the existing column list profile. If creating a new one, then if the columns are empty, then a default set of columns will be used only.
@@ -1073,6 +1079,8 @@ class SeedClient(SeedClientWrapper):
         payload["name"] = name
         payload["inventory_type"] = inventory_type
         payload["profile_location"] = profile_location
+        if columns is None:
+            columns = []
         if columns == []:
             # get the default columns
             seed_columns = self.get_columns()
@@ -1240,7 +1248,7 @@ class SeedClient(SeedClientWrapper):
             new_show_in_list (bool, optional): New boolean on whether to show the label in the inventory list page. Defaults to None.
 
         Raises:
-            Exception: If the label does not exist, then throw an error.
+            ValueError: If the label does not exist.
 
         Returns:
             dict: {
@@ -1255,7 +1263,7 @@ class SeedClient(SeedClientWrapper):
         # get the existing label
         label = self.get_labels(filter_by_name=[label_name])
         if len(label) != 1:
-            raise Exception(f"Could not find label to update of {label_name}")
+            raise ValueError(f"Could not find label to update of {label_name}")
         current_label = label[0]
 
         if new_label_name is not None:
@@ -1283,12 +1291,12 @@ class SeedClient(SeedClientWrapper):
         """
         label = self.get_labels(filter_by_name=[label_name])
         if len(label) != 1:
-            raise Exception(f"Could not find label to delete with name {label_name}")
+            raise ValueError(f"Could not find label to delete with name {label_name}")
         label_id = label[0]["id"]
 
         return self.client.delete(label_id, endpoint="labels")
 
-    def get_view_ids_with_label(self, label_names: str | list = []) -> list:
+    def get_view_ids_with_label(self, label_names: str | list | None = None) -> list:
         """Get the view IDs of the properties with a given label name(s). Can be a single
         label or a list of labels.
 
@@ -1301,6 +1309,8 @@ class SeedClient(SeedClientWrapper):
         Returns:
             list: list of labels and the views they are associated with
         """
+        if label_names is None:
+            label_names = []
         # if the label_names is not a list, then make it one
         if not isinstance(label_names, list):
             label_names = [label_names]
@@ -1375,7 +1385,7 @@ class SeedClient(SeedClientWrapper):
         result = self.client.put(None, required_pk=False, endpoint=endpoint, json=payload)
         return result
 
-    def create_building(self, params: dict) -> list:
+    def create_building(self, params: dict) -> dict:
         """
         Creates a building with unique ID (either pm_property_id or custom_id_1 for now)
         Expects params to contain a state dictionary and a cycle id
@@ -1391,19 +1401,19 @@ class SeedClient(SeedClientWrapper):
             matching_id = params.get("state", {}).get("pm_property_id", None)
 
             if not matching_id:
-                raise Exception("This property does not have a pm_property_id or a custom_id_1 for matching...cannot create.")
+                raise ValueError("This property does not have a pm_property_id or a custom_id_1 for matching...cannot create.")
 
         cycle_id = params.get("cycle_id")
         # include appropriate cycle in search (if not using the default cycle set on the class)
         buildings = self.search_buildings(identifier_exact=matching_id, cycle_id=cycle_id)
 
         if len(buildings) > 0:
-            raise Exception("A property matching the provided matching ID (pm_property_id or custom_id_1) already exists.")
+            raise ValueError("A property matching the provided matching ID (pm_property_id or custom_id_1) already exists.")
 
         results = self.client.post(endpoint="properties", json=params)
         return results
 
-    def update_building(self, property_view_id, params: dict) -> list:
+    def update_building(self, property_view_id, params: dict) -> dict:
         """
         Updates a building's property_view
         Expects property_view_id and params to contain a state dictionary
@@ -1468,7 +1478,7 @@ class SeedClient(SeedClientWrapper):
         existing_cycles = self.get_cycles()
         for cycle in existing_cycles:
             if cycle["name"] == cycle_name:
-                raise Exception(f"A cycle with this name already exists: '{cycle_name}'")
+                raise ValueError(f"A cycle with this name already exists: '{cycle_name}'")
 
         return self.client.post(endpoint="cycles", data_name="cycles", json=post_data)
 
@@ -1747,7 +1757,7 @@ class SeedClient(SeedClientWrapper):
 
         """
         if not progress_key:
-            raise Exception("No progress key provided")
+            raise ValueError("No progress key provided")
 
         while True:
             try:
@@ -1762,7 +1772,7 @@ class SeedClient(SeedClientWrapper):
             # wait a couple seconds before checking the status again
             time.sleep(2)
 
-    def get_column_mapping_profiles(self, profile_type: str = "All") -> dict:
+    def get_column_mapping_profiles(self, profile_type: str = "All") -> list:
         """get the list of column mapping profiles. If profile_type is provided
         then return the list of profiles of that type.
 
@@ -1770,7 +1780,7 @@ class SeedClient(SeedClientWrapper):
             profile_type (str, optional): Type of column mappings to return, can be 'Normal', 'BuildingSync Default'. Defaults to 'All', which includes both Normal and BuildingSync.
 
         Returns:
-            dict: column mapping profiles
+            list: column mapping profiles
         """
         result = self.client.post(endpoint="column_mapping_profiles_filter")
         indices_to_remove = []
@@ -1892,7 +1902,7 @@ class SeedClient(SeedClientWrapper):
         """
         # grab the mappings from the file, then pass to the other method
         if not Path(mapping_file).exists():
-            raise Exception(f"Could not find mapping file: {mapping_file}")
+            raise FileNotFoundError(f"Could not find mapping file: {mapping_file}")
 
         return self.create_or_update_column_mapping_profile(mapping_profile_name, read_map_file(mapping_file))
 
@@ -2134,14 +2144,16 @@ class SeedClient(SeedClientWrapper):
         )
         return element
 
-    def get_meter_data(self, property_id, interval: str = "Exact", excluded_meter_ids: list = []):
+    def get_meter_data(self, property_id, interval: str = "Exact", excluded_meter_ids: list | None = None):
         """Return the meter data from the property.
 
         Args:
             property_id (_type_): property view id
             interval (str, optional): How to aggregate the data, can be 'Exact', 'Month', or 'Year'. Defaults to 'Exact'.
-            excluded_meter_ids (list, optional): IDs to exclude. Defaults to []].
+            excluded_meter_ids (list, optional): IDs to exclude. Defaults to [].
         """
+        if excluded_meter_ids is None:
+            excluded_meter_ids = []
         payload = {
             "interval": interval,
             "excluded_meter_ids": excluded_meter_ids,
@@ -2636,7 +2648,7 @@ class SeedClient(SeedClientWrapper):
         """
         save_file_name = Path(save_file_name)
         if save_file_name.exists():
-            raise Exception(f"Save filename already exists, save to a new file name: {save_file_name}")
+            raise FileExistsError(f"Save filename already exists, save to a new file name: {save_file_name}")
 
         response = self.client.post(
             "portfolio_manager_property_download",
@@ -2676,7 +2688,7 @@ class SeedClient(SeedClientWrapper):
         """
         save_file_name = Path(save_file_name)
         if save_file_name.exists():
-            raise Exception(f"Save filename already exists, save to a new file name: {save_file_name}")
+            raise FileExistsError(f"Save filename already exists, save to a new file name: {save_file_name}")
 
         response = self.client.post(
             "portfolio_manager_meter_download",

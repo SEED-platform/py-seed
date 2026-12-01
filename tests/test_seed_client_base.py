@@ -37,8 +37,6 @@ SERVICES_DICT = {
 class MockConfig:
     """Mock config object"""
 
-    # pylint:disable=too-few-public-methods, no-self-use
-
     def __init__(self, conf):
         self.conf = conf
 
@@ -53,7 +51,6 @@ SERVICES = MockConfig(SERVICES_DICT)
 
 # Helper Functions & Classes
 class MySeedClient(ReadMixin, SEEDBaseClient):
-    # pylint:disable=too-few-public-methods
     endpoint = "test1"
 
 
@@ -78,7 +75,6 @@ def get_mock_response(
     content=True,
 ):
     """Create mock response in the style of SEED"""
-    # pylint:disable=too-many-arguments
     status = "error" if error else "success"
     mock_request = mock.MagicMock()
     url = "{}://{}/{}/".format("https" if https else "http", base_url, URLS[endpoint])
@@ -148,7 +144,7 @@ class SEEDClientErrorHandlingTests(unittest.TestCase):
         assert conm.value.service == "SEED"
         assert conm.value.url == url
         assert conm.value.caller == "MySeedClient.get"
-        assert conm.value.verb.upper() == "GET"
+        assert str(conm.value.verb).upper() == "GET"
         assert conm.value.status_code == 200
 
         # newer/correct using status codes (no message)
@@ -160,7 +156,7 @@ class SEEDClientErrorHandlingTests(unittest.TestCase):
         assert conm.value.service == "SEED"
         assert conm.value.url == url
         assert conm.value.caller == "MySeedClient.get"
-        assert conm.value.verb.upper() == "GET"
+        assert str(conm.value.verb).upper() == "GET"
         assert conm.value.status_code == 404
 
         # newer/correct using status codes (with message)
@@ -172,7 +168,7 @@ class SEEDClientErrorHandlingTests(unittest.TestCase):
         assert conm.value.service == "SEED"
         assert conm.value.url == url
         assert conm.value.caller == "MySeedClient.get"
-        assert conm.value.verb.upper() == "GET"
+        assert str(conm.value.verb).upper() == "GET"
         assert conm.value.status_code == 404
 
 
@@ -236,7 +232,6 @@ class MixinTests(unittest.TestCase):
         }
 
     def test_delete(self, mock_requests):
-        # pylint:disable=no-member
         url = "https://example.org:1337/api/v3/test/1/"
         mock_requests.delete.return_value = get_mock_response(status_code=requests.codes.no_content)
         result = self.client.delete(1, endpoint="test1")

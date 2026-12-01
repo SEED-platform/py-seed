@@ -1,10 +1,10 @@
 from datetime import date
 from unittest import mock
 
-from pyseed.seed_client import SeedClient
+from tests.mocks import MockedSeedClient
 
 
-def test_get_cycles_returns_unwrapped_cycles(seed_client: SeedClient) -> None:
+def test_get_cycles_returns_unwrapped_cycles(seed_client: MockedSeedClient) -> None:
     cycles = [{"id": 1, "name": "Default Cycle"}]
     seed_client.client.list.return_value = cycles
 
@@ -14,7 +14,7 @@ def test_get_cycles_returns_unwrapped_cycles(seed_client: SeedClient) -> None:
     seed_client.client.list.assert_called_once_with(endpoint="cycles", data_name="cycles")
 
 
-def test_create_cycle_returns_unwrapped_cycle(seed_client: SeedClient) -> None:
+def test_create_cycle_returns_unwrapped_cycle(seed_client: MockedSeedClient) -> None:
     seed_client.get_cycles = mock.MagicMock(return_value=[])
     cycle = {"id": 2, "name": "2018 Calendar Year"}
     seed_client.client.post.return_value = cycle

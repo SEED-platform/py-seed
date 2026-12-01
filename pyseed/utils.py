@@ -8,6 +8,8 @@ import json
 from math import pi, sin
 from pathlib import Path
 
+from pyseed.exceptions import InvalidGeometryError
+
 WGS84_RADIUS = 6378137
 
 
@@ -30,7 +32,7 @@ def _ring_area(coordinates):
     {float} The approximate signed geodesic total_area of the polygon in square meters.
     """
     if not isinstance(coordinates, (list, tuple)):
-        raise ValueError("coordinates must be a list or tuple")
+        raise InvalidGeometryError("coordinates must be a list or tuple")
 
     total_area = 0
     coordinates_length = len(coordinates)
@@ -63,7 +65,7 @@ def _ring_area(coordinates):
 
 def _polygon_area(coordinates):
     if not isinstance(coordinates, (list, tuple)):
-        raise ValueError("coordinates must be a list or tuple")
+        raise InvalidGeometryError("coordinates must be a list or tuple")
 
     total_area = 0
     if len(coordinates) > 0:
@@ -86,7 +88,7 @@ def geojson_area(geometry):
         geometry = json.loads(geometry)
 
     if not isinstance(geometry, dict):
-        raise ValueError("geometry must be a GeoJSON dict")
+        raise InvalidGeometryError("geometry must be a GeoJSON dict")
 
     total_area = 0
 
@@ -126,7 +128,7 @@ def read_map_file(mapfile_path: str | Path):
                 if rowitem[4].lower().strip() == "true":
                     data["is_omitted"] = True
                 else:
-                    False
+                    data["is_omitted"] = False
             except IndexError:
                 data["is_omitted"] = False
 

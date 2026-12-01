@@ -66,7 +66,7 @@ class SeedClientTest(unittest.TestCase):
         assert org["organization"]["id"] is not None
 
         # try to create again and it should raise an error
-        with pytest.raises(Exception) as excpt:  # noqa: PT011
+        with pytest.raises(ValueError, match="already exists") as excpt:
             self.seed_client.create_organization("NEW ORG")
         assert "already exists" in excpt.value.args[0]
 
@@ -321,7 +321,7 @@ class SeedClientTest(unittest.TestCase):
         assert len(buildings) == 10
 
         # look at the meters of a single building
-        building = self.seed_client.search_buildings(identifier_exact=11111)
+        building = self.seed_client.search_buildings(identifier_exact="11111")
         assert len(building) == 1
 
         meters = self.seed_client.get_meters(building[0]["id"])
@@ -338,8 +338,8 @@ class SeedClientTest(unittest.TestCase):
             save_file.unlink()
 
         self.seed_client.retrieve_portfolio_manager_property(
-            username=os.environ.get("SEED_PM_UN"),
-            password=os.environ.get("SEED_PM_PW"),
+            username=os.environ.get("SEED_PM_UN", ""),
+            password=os.environ.get("SEED_PM_PW", ""),
             pm_property_id=22178850,
             save_file_name=save_file,
         )
@@ -347,10 +347,10 @@ class SeedClientTest(unittest.TestCase):
         assert save_file.exists()
 
         # redownload and show an error
-        with pytest.raises(Exception) as excpt:  # noqa: PT011
+        with pytest.raises(FileExistsError) as excpt:
             self.seed_client.retrieve_portfolio_manager_property(
-                username=os.environ.get("SEED_PM_UN"),
-                password=os.environ.get("SEED_PM_PW"),
+                username=os.environ.get("SEED_PM_UN", ""),
+                password=os.environ.get("SEED_PM_PW", ""),
                 pm_property_id=22178850,
                 save_file_name=save_file,
             )
@@ -716,7 +716,7 @@ class SeedClientMultiCycleTest(unittest.TestCase):
         assert result is not None
 
         # retrieve the single building
-        building = self.seed_client.search_buildings(identifier_exact=11111)
+        building = self.seed_client.search_buildings(identifier_exact="11111")
         assert len(building) == 1
         property_view_id = building[0]["id"]
 

@@ -44,6 +44,7 @@ ignore = [
     "COM812", # missing-trailing-comma (conflicts with formatter)
     "E501", # line-too-long
     "PLR0913", # too-many-arguments
+    "PLR0917", # too-many-positional-arguments (legacy public APIs)
     "PLR2004", # magic-value-comparison
 ]
 

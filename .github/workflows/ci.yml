@@ -14,8 +14,10 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python-version: ["3.11", "3.15"]
-        test_env: [python, precommit, mypy]
+        test_env: [python, precommit]
     runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python ${{ matrix.python-version }}
@@ -35,7 +37,7 @@ jobs:
         run: uv run tox -e ${{ matrix.test_env }}
       - name: Test syntax of build package
         run: |
-          uv run python -m build
+          uv build
           uv run python -m twine check dist/*
   integration-tests:
     name: Run integration tests
