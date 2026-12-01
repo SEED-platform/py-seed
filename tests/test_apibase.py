@@ -25,8 +25,6 @@ SERVICES_DICT = {"urls": {"test1": "test1", "test2": "/test2"}}
 class MockConfig:
     """Mock config object"""
 
-    # pylint:disable=too-few-public-methods, no-self-use
-
     def __init__(self, conf):
         self.conf = conf
 
@@ -41,8 +39,6 @@ SERVICES = MockConfig(SERVICES_DICT)
 @mock.patch("pyseed.apibase.requests")
 class APITests(unittest.TestCase):
     """Tests for API base classes"""
-
-    # pylint: disable=protected-access, no-self-use, unused-argument
 
     def setUp(self):
         self.url = "example.org"
@@ -119,8 +115,6 @@ class APITests(unittest.TestCase):
         class TestAPI(BaseAPI):
             """test class"""
 
-            # pylint: disable=too-few-public-methods
-
             def __init__(self):
                 self.compulsory_params = ["id", "comp"]
                 super().__init__(url)
@@ -188,8 +182,6 @@ class APITests(unittest.TestCase):
 @mock.patch("pyseed.apibase.requests")
 class APITestsNoURL(unittest.TestCase):
     """Tests for API base classes with no self.url set"""
-
-    # pylint: disable=protected-access, no-self-use, unused-argument
 
     def setUp(self):
         self.url = "example.org"

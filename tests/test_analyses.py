@@ -164,7 +164,7 @@ def test_build_upgrade_recommendation_configuration_requires_all_column_ids():
             target_gas_eui_column_id=4,
             target_electric_eui_column_id=5,
             condition_index_column_id=6,
-            has_bas_column_id=None,
+            has_bas_column_id=None,  # ty: ignore[invalid-argument-type]
         )
 
 

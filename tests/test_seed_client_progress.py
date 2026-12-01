@@ -3,12 +3,12 @@ from unittest import mock
 
 import pytest
 
-from pyseed.seed_client import SeedClient
+from tests.mocks import MockedSeedClient
 
 PROGRESS_KEY = ":1:SEED:save_raw_data:PROG:57"
 
 
-def test_get_progress_returns_current_progress_without_waiting(seed_client: SeedClient) -> None:
+def test_get_progress_returns_current_progress_without_waiting(seed_client: MockedSeedClient) -> None:
     progress = {"status": "parsing", "progress": 42, "progress_key": PROGRESS_KEY}
     seed_client.client.get.return_value = progress
 
@@ -25,21 +25,21 @@ def test_get_progress_returns_current_progress_without_waiting(seed_client: Seed
     )
 
 
-def test_get_progress_requires_progress_key(seed_client: SeedClient) -> None:
+def test_get_progress_requires_progress_key(seed_client: MockedSeedClient) -> None:
     with pytest.raises(ValueError, match="No progress key provided"):
         seed_client.get_progress("")
 
     seed_client.client.get.assert_not_called()
 
 
-def test_get_progress_does_not_swallow_request_errors(seed_client: SeedClient) -> None:
+def test_get_progress_does_not_swallow_request_errors(seed_client: MockedSeedClient) -> None:
     seed_client.client.get.side_effect = RuntimeError("connection refused")
 
     with pytest.raises(RuntimeError, match="connection refused"):
         seed_client.get_progress(PROGRESS_KEY)
 
 
-def test_track_progress_result_polls_until_complete(seed_client: SeedClient) -> None:
+def test_track_progress_result_polls_until_complete(seed_client: MockedSeedClient) -> None:
     finished = {"status": "success", "progress": 100, "progress_key": PROGRESS_KEY}
     seed_client.client.get.side_effect = [
         {"status": "parsing", "progress": 10},
@@ -56,7 +56,7 @@ def test_track_progress_result_polls_until_complete(seed_client: SeedClient) -> 
     assert sleep.call_count == 3
 
 
-def test_track_progress_result_survives_more_polls_than_the_recursion_limit(seed_client: SeedClient) -> None:
+def test_track_progress_result_survives_more_polls_than_the_recursion_limit(seed_client: MockedSeedClient) -> None:
     polls = sys.getrecursionlimit() + 100
     finished = {"status": "success", "progress": 100, "progress_key": PROGRESS_KEY}
     seed_client.client.get.side_effect = [{"status": "parsing", "progress": 50}] * polls + [finished]
@@ -68,12 +68,12 @@ def test_track_progress_result_survives_more_polls_than_the_recursion_limit(seed
     assert seed_client.client.get.call_count == polls + 1
 
 
-def test_track_progress_result_requires_progress_key(seed_client: SeedClient) -> None:
-    with pytest.raises(Exception, match="No progress key provided"):
+def test_track_progress_result_requires_progress_key(seed_client: MockedSeedClient) -> None:
+    with pytest.raises(ValueError, match="No progress key provided"):
         seed_client.track_progress_result(None)
 
 
-def test_get_datasets_returns_unwrapped_datasets(seed_client: SeedClient) -> None:
+def test_get_datasets_returns_unwrapped_datasets(seed_client: MockedSeedClient) -> None:
     datasets = [{"id": 10, "name": "HQIIS", "importfiles": []}]
     seed_client.client.list.return_value = datasets
 
@@ -83,7 +83,7 @@ def test_get_datasets_returns_unwrapped_datasets(seed_client: SeedClient) -> Non
     seed_client.client.list.assert_called_once_with(endpoint="datasets", data_name="datasets")
 
 
-def test_get_dataset_returns_dataset_with_import_files(seed_client: SeedClient) -> None:
+def test_get_dataset_returns_dataset_with_import_files(seed_client: MockedSeedClient) -> None:
     dataset = {
         "id": 10,
         "name": "HQIIS",
@@ -97,7 +97,7 @@ def test_get_dataset_returns_dataset_with_import_files(seed_client: SeedClient) 
     seed_client.client.get.assert_called_once_with(10, endpoint="datasets", data_name="dataset")
 
 
-def test_get_or_create_dataset_fetches_the_new_dataset(seed_client: SeedClient) -> None:
+def test_get_or_create_dataset_fetches_the_new_dataset(seed_client: MockedSeedClient) -> None:
     dataset = {"id": 11, "name": "MDMS", "importfiles": []}
     seed_client.client.list.return_value = []
     seed_client.client.post.return_value = {"status": "success", "id": 11, "name": "MDMS"}
@@ -109,7 +109,7 @@ def test_get_or_create_dataset_fetches_the_new_dataset(seed_client: SeedClient) 
     seed_client.client.get.assert_called_once_with(11, endpoint="datasets", data_name="dataset")
 
 
-def test_get_import_file_returns_unwrapped_import_file(seed_client: SeedClient) -> None:
+def test_get_import_file_returns_unwrapped_import_file(seed_client: MockedSeedClient) -> None:
     import_file = {"id": 55, "raw_save_done": True, "mapping_done": False, "matching_done": False}
     seed_client.client.get.return_value = import_file
 

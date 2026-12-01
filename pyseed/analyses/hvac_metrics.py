@@ -14,8 +14,10 @@ DOC: dict[str, Any] = {
     ),
     "required_inputs": [
         "Selected properties must have at least one Element record",
-        "Element extra_data should include HVAC fields such as 'Nominal Cooling Cap. (Tons)', "
-        "'Refrigerant Type', 'Eletrical Data - Max Fuse', and 'Supply - SA (CFM)'",
+        (
+            "Element extra_data should include HVAC fields such as 'Nominal Cooling Cap. (Tons)', "
+            "'Refrigerant Type', 'Eletrical Data - Max Fuse', and 'Supply - SA (CFM)'"
+        ),
         "floor_area_column is optional but required for the per-area metric",
     ],
     "configuration_schema": {

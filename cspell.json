@@ -31,7 +31,6 @@
     "printenv",
     "pyseed",
     "pytest",
-    "sdist",
     "SEEDO",
     "seedplatform",
     "seedrecords",

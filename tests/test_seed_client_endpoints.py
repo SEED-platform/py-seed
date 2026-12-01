@@ -5,6 +5,7 @@ from unittest import mock
 
 import pytest
 import requests
+import requests.auth
 
 from pyseed.exceptions import APIClientError, SEEDError
 from pyseed.seed_client_base import SEEDReadWriteClient
@@ -110,7 +111,7 @@ def test_full_urls_preserve_primary_key_validation(endpoint_client, method, pk, 
 @pytest.mark.parametrize("method", METHODS)
 def test_unknown_endpoint_names_preserve_errors(endpoint_client, method):
     if method == "post":
-        with pytest.raises(Exception, match="Unknown endpoint: missing"):
+        with pytest.raises(ValueError, match="Unknown endpoint: missing"):
             call_endpoint(endpoint_client, method, endpoint="missing")
     else:
         with pytest.raises(KeyError, match="missing"):

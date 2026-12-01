@@ -70,12 +70,12 @@ class SeedBaseTest(unittest.TestCase):
         assert cycle is not None
 
         # verify that trying to create the same name will fail
-        with pytest.raises(Exception) as exc_info:  # noqa: PT011
+        with pytest.raises(ValueError, match="A cycle with this name already exists") as exc_info:
             self.seed_client.create_cycle(new_cycle_name, date(2021, 6, 1), date(2022, 6, 1))
         assert exc_info.value.args[0] == f"A cycle with this name already exists: '{new_cycle_name}'"
 
         # test the setting of the ID
-        cycle = self.seed_client.get_or_create_cycle(new_cycle_name, None, None, set_cycle_id=True)
+        cycle = self.seed_client.get_or_create_cycle(new_cycle_name, date(2021, 6, 1), date(2022, 6, 1), set_cycle_id=True)
         assert self.seed_client.cycle_id == cycle_id
 
         # clean up the cycle
