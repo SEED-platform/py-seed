@@ -53,6 +53,7 @@ URLS = {
         "properties": "/api/v3/properties/",
         "properties_labels": "/api/v3/properties/labels/",
         "properties_search": "/api/v3/properties/search/",
+        "properties_filter": "/api/v3/properties/filter/",
         "properties_filter_by_cycle": "/api/v3/properties/filter_by_cycle/",
         "property_views": "/api/v3/property_views/",
         "taxlots": "/api/v3/taxlots/",

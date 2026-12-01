@@ -913,6 +913,76 @@ class SeedClient(SeedClientWrapper):
         payload = {"profile_id": column_list_profile_id, "cycle_ids": cycle_ids}
         return self.client.post(endpoint="properties_filter_by_cycle", json=payload)
 
+    def filter_properties(
+        self,
+        cycle_id: int,
+        filters: dict[str, Any] | None = None,
+        shown_column_ids: list[int] | None = None,
+        include_related: bool = False,
+        page: int = 1,
+        per_page: int = 100,
+    ) -> dict:
+        """Return one page of the properties in a cycle, filtered by column values.
+
+        Wraps SEED's ``properties/filter`` endpoint, the one behind the inventory list
+        page. Each filter key is a column's ``name`` as SEED reports it,
+        ``{column_name}_{column_id}`` (for example ``custom_id_1_12``), optionally
+        followed by a lookup: ``__exact``, ``__icontains``, ``__lt``, ``__lte``,
+        ``__gt``, ``__gte``, ``__isnull`` or ``__ne``. Filters are combined with AND.
+
+        Two SEED behaviors to keep in mind:
+
+        - A key that names no column is ignored, so a misspelled key returns every
+          property in the cycle instead of an error.
+        - Each value is split on commas and every part must match, so a value that
+          contains a comma cannot be matched exactly.
+
+        Args:
+            cycle_id (int): cycle to list. Required, since SEED otherwise uses the
+                organization's first cycle by name.
+            filters (dict, optional): column filters, as described above.
+            shown_column_ids (list[int], optional): IDs of the columns to return in
+                each result. Defaults to SEED's choice, every column that is not
+                extra data.
+            include_related (bool, optional): also return each property's tax lots and
+                apply filters on tax lot columns. Defaults to False.
+            page (int, optional): page number, starting at 1. Defaults to 1.
+            per_page (int, optional): results per page. Defaults to 100.
+
+        Returns:
+            dict: {
+                "pagination": {"page": 1, "num_pages": 1, "total": 1, ...},
+                "cycle_id": 2,
+                "results": [
+                    {
+                        "id": 15,  # the property ID
+                        "property_view_id": 21,
+                        "property_state_id": 33,
+                        "custom_id_1_12": "RPUID-1",  # one key per shown column
+                        ...
+                    }
+                ]
+            }
+        """
+        if page < 1:
+            raise ValueError("page must be 1 or greater")
+        if per_page < 1:
+            raise ValueError("per_page must be 1 or greater")
+
+        params: dict[str, Any] = {
+            **(filters or {}),
+            "cycle": int(cycle_id),
+            "page": page,
+            "per_page": per_page,
+            "include_related": "true" if include_related else "false",
+        }
+        if shown_column_ids:
+            params["shown_column_ids"] = ",".join(str(int(column_id)) for column_id in shown_column_ids)
+
+        # The body must not be empty: py-seed sends the query parameters as the body
+        # when it is. A null profile_id is what SEED assumes when none is given.
+        return self.client.post(endpoint="properties_filter", data_name="all", json={"profile_id": None}, **params)
+
     def get_column_list_profiles(self, inventory_type: str | None = None, profile_location: str | None = None) -> dict:
         """Return the list of column list profiles that are available for the organization
 
