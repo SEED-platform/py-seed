@@ -3,6 +3,7 @@ SEED Platform (TM), Copyright (c) Alliance for Energy Innovation, LLC, and other
 See also https://github.com/seed-platform/py-seed/main/LICENSE
 """
 
+import copy
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import requests
 from openpyxl import Workbook
 
 from pyseed.analyses import ANALYSIS_SERVICES
@@ -129,10 +131,16 @@ def _axis_column_ids(options: list | None) -> list[int]:
     """Return report axis options as the column IDs save_settings expects.
 
     Raises:
-        ValueError: If an option is neither a column ID nor a column object with an ``id``.
+        ValueError: If ``options`` is not a list, or an option is neither a column ID nor
+            a column object with an ``id``.
     """
+    if options is None:
+        return []
+    if not isinstance(options, (list, tuple)):
+        # ValueError like every other invalid option, which is what update_organization_settings documents.
+        raise ValueError(f"Report axis options must be a list of column IDs or columns, not {type(options).__name__}")  # noqa: TRY004
     ids: list[int] = []
-    for option in options or []:
+    for option in options:
         value = option.get("id") if isinstance(option, dict) else option
         if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip().isdigit():
             raise ValueError(f"Report axis options must be column IDs or columns with an id, not {option!r}")
@@ -149,6 +157,172 @@ def _comparable_setting(key: str, value: Any) -> Any:
 
 # Sent values SEED replaces when it saves them, so they cannot be compared with what it keeps.
 _UNCOMPARABLE = object()
+
+# What update_organization_settings says in place of SEED's answer to a failed request
+# when that answer could include a credential.
+_WITHHELD_ANSWER = "SEED's answer is left out because it could include the organization's credentials"
+
+# What update_organization_settings says when a save's outcome is unknown.
+_SAVE_UNCONFIRMED = "Could not tell whether SEED saved the organization's settings"
+
+# How _check_response starts the message of a SEEDError that holds SEED's whole response.
+_WHOLE_RESPONSE_ERROR_PREFIX = "Unknown SEED Error "
+
+
+def _save_settings_error(error: Any, *organizations: dict[str, Any]) -> str:
+    """Return the message for a failed save_settings: SEED's own, unless it could hold a credential.
+
+    SEED's own messages explain what to fix, such as an invalid ``ubid_threshold``, so they
+    are kept. When SEED's response has no message, the error holds the whole response,
+    which could echo the organization it was sent, so a fixed message replaces it, as it
+    does a message that is not text or that holds a credential of ``organizations``, as is,
+    trimmed, or escaped.
+    """
+    if not isinstance(error, str) or error.startswith(_WHOLE_RESPONSE_ERROR_PREFIX):
+        return _WITHHELD_ANSWER
+    for organization in organizations:
+        for key in ORGANIZATION_SECRET_SETTINGS:
+            credential = organization.get(key)
+            if not isinstance(credential, str):
+                continue
+            for value in {credential, credential.strip()}:
+                if value and any(form in error for form in (value, repr(value)[1:-1], json.dumps(value)[1:-1])):
+                    return _WITHHELD_ANSWER
+    return error
+
+
+def _unanswered_settings_error(verb: str, outcome: str, reason: str) -> SEEDError:
+    """Return the error update_organization_settings raises when SEED's answer is missing or unusable.
+
+    Only ``reason``, such as an exception's type, is kept: the exception of a failed
+    request (such as a ``ConnectionError``) keeps the request it sent, the exception of an
+    answer that is not valid JSON keeps the answer's text in ``doc``, and an answer that
+    is not JSON, such as a proxy's sign-in page, is not SEED's. The first two can hold the
+    organization's credentials.
+    """
+    return SEEDError(
+        f"{outcome} ({reason}). The details are left out because they could include the organization's credentials",
+        caller="SeedClient.update_organization_settings",
+        verb=verb,
+    )
+
+
+def _is_text_answer(result: Any) -> bool:
+    """Return whether a client call's result is py-seed's stand-in for an answer that is not JSON.
+
+    SEEDBaseClient._get_result returns a 2xx answer that is not JSON, such as a proxy's
+    sign-in page, as ``{"status": "success", "content": <the answer's bytes>}``.
+    """
+    return not isinstance(result, dict) or isinstance(result.get("content"), (bytes, bytearray))
+
+
+def _organization_problem(organization: Any, org_id: Any) -> str | None:
+    """Return why a read's result cannot be used as the organization, or None if it can.
+
+    SEEDBaseClient._get_result returns the whole JSON answer when it has no
+    ``organization``, and a stand-in for an answer that is not JSON (see
+    ``_is_text_answer``), so the result must be a dict with the organization's own ID.
+    update_organization_settings converts the report axis options and merges the meter
+    units while it holds the decrypted credentials, so those are checked here too, where
+    a failure does not leave the credentials in a traceback.
+    """
+    if _is_text_answer(organization) or str(organization.get("id")) != str(org_id):
+        return "SEED's answer was not the organization"
+    for key in ORGANIZATION_AXIS_SETTINGS:
+        try:
+            _axis_column_ids(organization.get(key))
+        except ValueError:
+            return f"SEED's {key} are not column IDs or columns with an id"
+    for key in ORGANIZATION_METER_UNIT_SETTINGS:
+        if organization.get(key) is not None and not isinstance(organization.get(key), dict):
+            return f"SEED's {key} is not a dict of meter type to unit"
+    return None
+
+
+def _settings_client(client: SEEDReadWriteClient) -> SEEDReadWriteClient:
+    """Return the copy of ``client`` that one update_organization_settings call makes every request with.
+
+    Each request takes its URL and ``organization_id`` from the client's ``org_id``, which
+    other code can change while the update runs, such as ``get_org_by_name(...,
+    set_org_id=True)`` on another thread sharing the client. The copy keeps the organization
+    the update began with, so one organization's settings and credentials are never saved
+    to another, and both reads are checked against that organization.
+
+    On the copy, an answer with no content (HTTP 204) gives ``{}``. SEED always answers a
+    save with content, and SEEDBaseClient._get_result would make up ``{"status":
+    "success"}`` for a 204, which would read as a confirmed save.
+    """
+    pinned = copy.copy(client)
+    get_result = pinned._get_result
+
+    def _get_result_without_made_up_success(response: requests.Response, *args: Any, **kwargs: Any) -> Any:
+        if response.status_code == 204:
+            return {}
+        return get_result(response, *args, **kwargs)
+
+    pinned._get_result = _get_result_without_made_up_success
+    return pinned
+
+
+def _get_organization_or_error(client: SEEDReadWriteClient, outcome: str) -> dict | SEEDError:
+    """Return the full organization for update_organization_settings, or the error to raise.
+
+    ``client`` is the update's pinned client (see ``_settings_client``), and ``outcome``
+    says what a failure means for the save. An error from SEED keeps its HTTP status but
+    not its answer: that answer could be the whole response, holding the organization, and
+    once the settings are saved there are no credentials left to check a message against.
+    An answer that is not this organization, or whose report axis options or meter units
+    are not in the form SEED sends, is an error too (see ``_organization_problem``). The
+    error is returned rather than raised so that the caller raises it outside any except
+    block, without the original exception as its context, and can drop the credentials it
+    holds first.
+    """
+    try:
+        # As SeedClient.get_organization(brief=False) does, but with the pinned client.
+        organization = client.get(client.org_id, endpoint="organizations", data_name="organization", brief="false")
+    except SEEDError as exc:
+        return SEEDError(f"{outcome}. {_WITHHELD_ANSWER}", url=exc.url, caller=exc.caller, verb=exc.verb, status_code=exc.status_code)
+    except requests.RequestException as exc:
+        return _unanswered_settings_error("GET", outcome, type(exc).__name__)
+    problem = _organization_problem(organization, client.org_id)
+    if problem is not None:
+        return _unanswered_settings_error("GET", outcome, problem)
+    return organization
+
+
+def _save_settings_or_error(client: SEEDReadWriteClient, body: dict[str, Any], current: dict[str, Any]) -> SEEDError | None:
+    """Send ``body`` to save_settings with the update's pinned client, returning the error to raise unless SEED confirms the save.
+
+    SEED answers a save with ``{"status": "success"}``; anything else, such as a proxy's
+    sign-in page or an empty answer, does not show that the settings were saved. The error
+    is returned rather than raised so that the caller raises it outside any except block,
+    without the original exception, which holds the request and its decrypted
+    credentials, as its context.
+    """
+    try:
+        answer = client.put(
+            None,
+            required_pk=False,
+            endpoint="organizations_save_settings",
+            url_args={"PK": client.org_id},
+            data_name="all",
+            json={"organization": body},
+        )
+    except SEEDError as exc:
+        if exc.status_code is not None and 200 <= exc.status_code < 300:
+            # SEED never answers a save with a 2xx error, so py-seed's response check made
+            # this one from an answer that is not SEED's, such as an empty 200.
+            return _unanswered_settings_error("PUT", _SAVE_UNCONFIRMED, "SEED's answer did not confirm the save")
+        # A SEEDError lists the request's arguments, so keep only SEED's message, and
+        # only when it holds none of the credentials.
+        return SEEDError(
+            _save_settings_error(exc.error, current, body), url=exc.url, caller=exc.caller, verb=exc.verb, status_code=exc.status_code
+        )
+    except requests.RequestException as exc:
+        return _unanswered_settings_error("PUT", _SAVE_UNCONFIRMED, type(exc).__name__)
+    if _is_text_answer(answer) or answer.get("status") != "success":
+        return _unanswered_settings_error("PUT", _SAVE_UNCONFIRMED, "SEED's answer did not confirm the save")
+    return None
 
 
 def _expected_setting(key: str, sent: Any) -> Any:
@@ -510,7 +684,7 @@ class SeedClient(SeedClientWrapper):
 
         - Credentials are sent back with the values SEED returned, which keeps them as
           they are on every SEED version. They appear in the result only if ``changes``
-          includes them, and never in the error raised when the save fails.
+          includes them, and never in an error this method raises.
         - Report axis options may be given as column IDs or as the column objects GET
           returns; SEED is sent the IDs.
         - SEED stores its default text for a blank invitation email setting, so those are
@@ -520,6 +694,9 @@ class SeedClient(SeedClientWrapper):
           into the current units, since SEED would otherwise replace the whole dict.
         - SEED ignores some invalid values without an error, such as an unknown display
           unit, so check ``ignored`` rather than assuming every change was made.
+        - Every request goes to the organization the client is set to when the method
+          starts, even if ``client.org_id`` changes meanwhile, for example through
+          ``get_org_by_name(..., set_org_id=True)`` on another thread.
         - There is no locking: a change another user saves between the read and the
           write is overwritten.
 
@@ -538,10 +715,20 @@ class SeedClient(SeedClientWrapper):
 
         Raises:
             ValueError: If ``changes`` is empty, names an unknown setting, gives a meter
-                unit setting that is not a dict, or gives a report axis option that is not
-                a column ID.
+                unit setting that is not a dict, gives a report axis option that is not
+                a column ID, or holds a value that cannot be sent as JSON, such as NaN.
             SEEDError: If SEED does not return one of the settings, since saving
-                without it would reset it.
+                without it would reset it, or if reading, saving, or reading back the
+                settings fails. An error while reading says whether the settings were
+                saved, and keeps SEED's HTTP status but not its answer. A failed save's
+                error has SEED's message and HTTP status but never the request, and has a
+                fixed message in place of SEED's answer when that answer could include a
+                credential. A request that fails, such as with a ``ConnectionError``, or
+                an answer that is not the JSON SEED sends, such as a proxy's sign-in
+                page, an empty or 204 answer to the save, or a read that does not return
+                this organization with its report axis options and meter units in SEED's
+                form, gives a fixed message with the reason and no HTTP status; if that
+                happens while saving, the settings may or may not have been saved.
         """
         if not changes:
             raise ValueError("changes must not be empty")
@@ -555,10 +742,20 @@ class SeedClient(SeedClientWrapper):
         for key in ORGANIZATION_AXIS_SETTINGS:
             if key in changes:
                 _axis_column_ids(changes[key])
+        try:
+            # requests would fail to send such a value only after the credentials are read.
+            json.dumps(changes, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"changes must hold only values that can be sent as JSON: {exc}") from None
 
-        current = self.get_organization(brief=False)
+        client = _settings_client(self.client)
+        current = _get_organization_or_error(client, "Could not read the organization's settings, so none were saved")
+        if isinstance(current, SEEDError):
+            raise current
         missing = [key for key in ORGANIZATION_SETTINGS if key not in current]
         if missing:
+            # ``current`` holds the organization's decrypted credentials.
+            del current
             raise SEEDError(f"SEED did not return these organization settings, so saving would reset them: {missing}")
 
         body = {key: current[key] for key in ORGANIZATION_SETTINGS}
@@ -578,27 +775,18 @@ class SeedClient(SeedClientWrapper):
 
         readable = [key for key in changes if key not in ORGANIZATION_WRITE_ONLY_SETTINGS]
         before = {key: current[key] for key in readable}
-        failure: SEEDError | None = None
-        try:
-            self.client.put(
-                None,
-                required_pk=False,
-                endpoint="organizations_save_settings",
-                url_args={"PK": self.client.org_id},
-                data_name="all",
-                json={"organization": body},
-            )
-        except SEEDError as exc:
-            # A SEEDError lists the request's arguments, and this request carries the
-            # organization's decrypted credentials, so keep only SEED's answer.
-            failure = SEEDError(exc.error, url=exc.url, caller=exc.caller, verb=exc.verb, status_code=exc.status_code)
+        failure = _save_settings_or_error(client, body, current)
         # Drop the credentials before anything else can see this frame.
         del body, current
         if failure is not None:
-            # Raised outside the except block, so the original error is not attached as its context.
+            # ``before`` holds the current credentials that ``changes`` replaces.
+            del before
             raise failure
 
-        after = self.get_organization(brief=False)
+        after = _get_organization_or_error(client, "SEED saved the organization's settings, but they could not be read back")
+        if isinstance(after, SEEDError):
+            del before
+            raise after
         return {
             "before": before,
             "after": {key: after.get(key) for key in readable},
