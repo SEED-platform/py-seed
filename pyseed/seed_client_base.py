@@ -34,6 +34,7 @@ URLS = {
         "column_mapping_profiles": "/api/v3/column_mapping_profiles/",
         "column_mapping_profiles_filter": "/api/v3/column_mapping_profiles/filter/",
         "columns": "/api/v3/columns/",
+        "columns_update_multiple": "/api/v3/columns/update_multiple/",
         "cycles": "/api/v3/cycles/",
         "datasets": "/api/v3/datasets/",
         "gbr_properties": "/api/v3/gbr_properties/",
@@ -59,6 +60,7 @@ URLS = {
         "taxlots": "/api/v3/taxlots/",
         "upload": "/api/v3/upload/",
         "users": "/api/v3/users/",
+        "valid_meter_types_and_units": "/api/v3/properties/valid_meter_types_and_units/",
         # No versioning endpoints
         "version": "/api/version/",
         # POSTs with replaceable keys
@@ -73,8 +75,11 @@ URLS = {
         "portfolio_manager_meter_download": "/api/v3/portfolio_manager/meter_download/",
         "update_org_access_level_names": "/api/v3/organizations/PK/access_levels/access_level_names/",
         "start_org_access_level_instances_file_save": "/api/v3/organizations/PK/access_levels/start_save_data/",
+        "organizations_access_level_add_instance": "/api/v3/organizations/PK/access_levels/add_instance/",
         # PUTs with replaceable keys:
         "column_list_profiles_pk_show_populated": "/api/v3/column_list_profiles/PK/show_populated/",
+        "organizations_access_level_edit_instance": "/api/v3/organizations/ORG_ID/access_levels/PK/edit_instance/",
+        "organizations_save_settings": "/api/v3/organizations/PK/save_settings/",
         "properties_update_with_buildingsync": "/api/v3/properties/PK/update_with_building_sync/",
         "properties_upload_inventory_document": "/api/v3/properties/PK/upload_inventory_document",
         "property_update_with_espm": "/api/v3/properties/PK/update_with_espm/",
@@ -85,6 +90,8 @@ URLS = {
         "analyses_progress_key_pk": "/api/v3/analyses/PK/progress_key/",
         "analyses_verify_better_token": "/api/v3/analyses/verify_better_token/",
         "organizations_access_level_tree": "/api/v3/organizations/PK/access_levels/tree/",
+        "organizations_access_level_descendant_tree": "/api/v3/organizations/PK/access_levels/descendant_tree/",
+        "organizations_matching_criteria_columns": "/api/v3/organizations/PK/matching_criteria_columns/",
         "audit_template_building_xml": "/api/v3/audit_template/PK/get_building_xml",
         "audit_template_submission": "/api/v3/audit_template/PK/get_submission",
         "import_files_matching_results": "/api/v3/import_files/PK/matching_and_geocoding_results/",

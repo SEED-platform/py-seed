@@ -3,6 +3,7 @@ SEED Platform (TM), Copyright (c) Alliance for Energy Innovation, LLC, and other
 See also https://github.com/seed-platform/py-seed/main/LICENSE
 """
 
+import copy
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import requests
 from openpyxl import Workbook
 
 from pyseed.analyses import ANALYSIS_SERVICES
@@ -46,6 +48,297 @@ SITE_EUI_COMMON_NAMES = [
 # Update these tuples once the corresponding SEED release is tagged.
 MIN_SEED_VERSION_FOR_COLUMN_SUMMARY = (3, 4, 0)
 MIN_SEED_VERSION_FOR_BENCHMARK_DATA = (3, 4, 0)
+
+# Organization settings that hold credentials. GET /api/v3/organizations/{id}/ returns
+# them decrypted: on current SEED to users at the organization's root access level (and
+# superusers), and on SEED 3.4.1 and earlier to every member.
+ORGANIZATION_SECRET_SETTINGS = frozenset(
+    {
+        "mapquest_api_key",
+        "better_analysis_api_key",
+        "at_organization_token",
+        "audit_template_password",
+    }
+)
+
+# The settings that SEED's save_settings reads and GET /api/v3/organizations/{id}/ returns.
+# save_settings resets most settings that are left out of a request (to defaults, False,
+# or empty), so update_organization_settings always sends all of them.
+ORGANIZATION_SETTINGS = (
+    "name",
+    "display_units_eui",
+    "display_units_ghg",
+    "display_units_ghg_intensity",
+    "display_units_water_use",
+    "display_units_wui",
+    "display_units_area",
+    "display_decimal_places",
+    "display_meter_units",
+    "display_meter_water_units",
+    "thermal_conversion_assumption",
+    "geocoding_enabled",
+    "public_feed_enabled",
+    "public_feed_labels",
+    "public_geojson_enabled",
+    "property_display_field",
+    "taxlot_display_field",
+    "new_user_email_from",
+    "new_user_email_subject",
+    "new_user_email_content",
+    "new_user_email_signature",
+    "default_reports_x_axis_options",
+    "default_reports_y_axis_options",
+    "comstock_enabled",
+    "audit_template_user",
+    "audit_template_tracking_id_name",
+    "audit_template_tracking_id_field",
+    "mapquest_api_key",
+    "better_analysis_api_key",
+    "at_organization_token",
+    "audit_template_password",
+    "audit_template_report_type",
+    "audit_template_status_types",
+    "audit_template_city_id",
+    "audit_template_export_meters",
+    "audit_template_export_measures",
+    "audit_template_export_federal",
+    "audit_template_federal_agency",
+    "audit_template_conditional_import",
+    "audit_template_sync_enabled",
+    "salesforce_enabled",
+    "max_data_charted",
+    "bb_salesforce_enabled",
+    "require_2fa",
+    "ubid_threshold",
+)
+
+# Settings that save_settings accepts but GET does not return. SEED keeps them when they
+# are left out, so they are only sent when they are being changed.
+ORGANIZATION_WRITE_ONLY_SETTINGS = ("query_threshold", "public_fields")
+
+# Settings holding a {meter type: unit} dict. save_settings replaces the whole dict, so
+# update_organization_settings merges a change into the current units instead.
+ORGANIZATION_METER_UNIT_SETTINGS = ("display_meter_units", "display_meter_water_units")
+
+# Settings that GET returns as column objects but save_settings takes as column IDs.
+ORGANIZATION_AXIS_SETTINGS = ("default_reports_x_axis_options", "default_reports_y_axis_options")
+
+# save_settings adds this line to new_user_email_content when the content has no sign-up link.
+NEW_USER_EMAIL_SIGN_UP_LINE = "\n\nSign up here: {{sign_up_link}}"
+
+
+def _axis_column_ids(options: list | None) -> list[int]:
+    """Return report axis options as the column IDs save_settings expects.
+
+    Raises:
+        ValueError: If ``options`` is not a list, or an option is neither a column ID nor
+            a column object with an ``id``.
+    """
+    if options is None:
+        return []
+    if not isinstance(options, (list, tuple)):
+        # ValueError like every other invalid option, which is what update_organization_settings documents.
+        raise ValueError(f"Report axis options must be a list of column IDs or columns, not {type(options).__name__}")  # noqa: TRY004
+    ids: list[int] = []
+    for option in options:
+        value = option.get("id") if isinstance(option, dict) else option
+        if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip().isdigit():
+            raise ValueError(f"Report axis options must be column IDs or columns with an id, not {option!r}")
+        ids.append(int(value))
+    return ids
+
+
+def _comparable_setting(key: str, value: Any) -> Any:
+    """Return a setting in a form that can be compared before and after a save."""
+    if key in ORGANIZATION_AXIS_SETTINGS:
+        return sorted(set(_axis_column_ids(value)))
+    return value
+
+
+# Sent values SEED replaces when it saves them, so they cannot be compared with what it keeps.
+_UNCOMPARABLE = object()
+
+# What update_organization_settings says in place of SEED's answer to a failed request
+# when that answer could include a credential.
+_WITHHELD_ANSWER = "SEED's answer is left out because it could include the organization's credentials"
+
+# What update_organization_settings says when a save's outcome is unknown.
+_SAVE_UNCONFIRMED = "Could not tell whether SEED saved the organization's settings"
+
+# How _check_response starts the message of a SEEDError that holds SEED's whole response.
+_WHOLE_RESPONSE_ERROR_PREFIX = "Unknown SEED Error "
+
+
+def _save_settings_error(error: Any, *organizations: dict[str, Any]) -> str:
+    """Return the message for a failed save_settings: SEED's own, unless it could hold a credential.
+
+    SEED's own messages explain what to fix, such as an invalid ``ubid_threshold``, so they
+    are kept. When SEED's response has no message, the error holds the whole response,
+    which could echo the organization it was sent, so a fixed message replaces it, as it
+    does a message that is not text or that holds a credential of ``organizations``, as is,
+    trimmed, or escaped.
+    """
+    if not isinstance(error, str) or error.startswith(_WHOLE_RESPONSE_ERROR_PREFIX):
+        return _WITHHELD_ANSWER
+    for organization in organizations:
+        for key in ORGANIZATION_SECRET_SETTINGS:
+            credential = organization.get(key)
+            if not isinstance(credential, str):
+                continue
+            for value in {credential, credential.strip()}:
+                if value and any(form in error for form in (value, repr(value)[1:-1], json.dumps(value)[1:-1])):
+                    return _WITHHELD_ANSWER
+    return error
+
+
+def _unanswered_settings_error(verb: str, outcome: str, reason: str) -> SEEDError:
+    """Return the error update_organization_settings raises when SEED's answer is missing or unusable.
+
+    Only ``reason``, such as an exception's type, is kept: the exception of a failed
+    request (such as a ``ConnectionError``) keeps the request it sent, the exception of an
+    answer that is not valid JSON keeps the answer's text in ``doc``, and an answer that
+    is not JSON, such as a proxy's sign-in page, is not SEED's. The first two can hold the
+    organization's credentials.
+    """
+    return SEEDError(
+        f"{outcome} ({reason}). The details are left out because they could include the organization's credentials",
+        caller="SeedClient.update_organization_settings",
+        verb=verb,
+    )
+
+
+def _is_text_answer(result: Any) -> bool:
+    """Return whether a client call's result is py-seed's stand-in for an answer that is not JSON.
+
+    SEEDBaseClient._get_result returns a 2xx answer that is not JSON, such as a proxy's
+    sign-in page, as ``{"status": "success", "content": <the answer's bytes>}``.
+    """
+    return not isinstance(result, dict) or isinstance(result.get("content"), (bytes, bytearray))
+
+
+def _organization_problem(organization: Any, org_id: Any) -> str | None:
+    """Return why a read's result cannot be used as the organization, or None if it can.
+
+    SEEDBaseClient._get_result returns the whole JSON answer when it has no
+    ``organization``, and a stand-in for an answer that is not JSON (see
+    ``_is_text_answer``), so the result must be a dict with the organization's own ID.
+    update_organization_settings converts the report axis options and merges the meter
+    units while it holds the decrypted credentials, so those are checked here too, where
+    a failure does not leave the credentials in a traceback.
+    """
+    if _is_text_answer(organization) or str(organization.get("id")) != str(org_id):
+        return "SEED's answer was not the organization"
+    for key in ORGANIZATION_AXIS_SETTINGS:
+        try:
+            _axis_column_ids(organization.get(key))
+        except ValueError:
+            return f"SEED's {key} are not column IDs or columns with an id"
+    for key in ORGANIZATION_METER_UNIT_SETTINGS:
+        if organization.get(key) is not None and not isinstance(organization.get(key), dict):
+            return f"SEED's {key} is not a dict of meter type to unit"
+    return None
+
+
+def _settings_client(client: SEEDReadWriteClient) -> SEEDReadWriteClient:
+    """Return the copy of ``client`` that one update_organization_settings call makes every request with.
+
+    Each request takes its URL and ``organization_id`` from the client's ``org_id``, which
+    other code can change while the update runs, such as ``get_org_by_name(...,
+    set_org_id=True)`` on another thread sharing the client. The copy keeps the organization
+    the update began with, so one organization's settings and credentials are never saved
+    to another, and both reads are checked against that organization.
+
+    On the copy, an answer with no content (HTTP 204) gives ``{}``. SEED always answers a
+    save with content, and SEEDBaseClient._get_result would make up ``{"status":
+    "success"}`` for a 204, which would read as a confirmed save.
+    """
+    pinned = copy.copy(client)
+    get_result = pinned._get_result
+
+    def _get_result_without_made_up_success(response: requests.Response, *args: Any, **kwargs: Any) -> Any:
+        if response.status_code == 204:
+            return {}
+        return get_result(response, *args, **kwargs)
+
+    pinned._get_result = _get_result_without_made_up_success
+    return pinned
+
+
+def _get_organization_or_error(client: SEEDReadWriteClient, outcome: str) -> dict | SEEDError:
+    """Return the full organization for update_organization_settings, or the error to raise.
+
+    ``client`` is the update's pinned client (see ``_settings_client``), and ``outcome``
+    says what a failure means for the save. An error from SEED keeps its HTTP status but
+    not its answer: that answer could be the whole response, holding the organization, and
+    once the settings are saved there are no credentials left to check a message against.
+    An answer that is not this organization, or whose report axis options or meter units
+    are not in the form SEED sends, is an error too (see ``_organization_problem``). The
+    error is returned rather than raised so that the caller raises it outside any except
+    block, without the original exception as its context, and can drop the credentials it
+    holds first.
+    """
+    try:
+        # As SeedClient.get_organization(brief=False) does, but with the pinned client.
+        organization = client.get(client.org_id, endpoint="organizations", data_name="organization", brief="false")
+    except SEEDError as exc:
+        return SEEDError(f"{outcome}. {_WITHHELD_ANSWER}", url=exc.url, caller=exc.caller, verb=exc.verb, status_code=exc.status_code)
+    except requests.RequestException as exc:
+        return _unanswered_settings_error("GET", outcome, type(exc).__name__)
+    problem = _organization_problem(organization, client.org_id)
+    if problem is not None:
+        return _unanswered_settings_error("GET", outcome, problem)
+    return organization
+
+
+def _save_settings_or_error(client: SEEDReadWriteClient, body: dict[str, Any], current: dict[str, Any]) -> SEEDError | None:
+    """Send ``body`` to save_settings with the update's pinned client, returning the error to raise unless SEED confirms the save.
+
+    SEED answers a save with ``{"status": "success"}``; anything else, such as a proxy's
+    sign-in page or an empty answer, does not show that the settings were saved. The error
+    is returned rather than raised so that the caller raises it outside any except block,
+    without the original exception, which holds the request and its decrypted
+    credentials, as its context.
+    """
+    try:
+        answer = client.put(
+            None,
+            required_pk=False,
+            endpoint="organizations_save_settings",
+            url_args={"PK": client.org_id},
+            data_name="all",
+            json={"organization": body},
+        )
+    except SEEDError as exc:
+        if exc.status_code is not None and 200 <= exc.status_code < 300:
+            # SEED never answers a save with a 2xx error, so py-seed's response check made
+            # this one from an answer that is not SEED's, such as an empty 200.
+            return _unanswered_settings_error("PUT", _SAVE_UNCONFIRMED, "SEED's answer did not confirm the save")
+        # A SEEDError lists the request's arguments, so keep only SEED's message, and
+        # only when it holds none of the credentials.
+        return SEEDError(
+            _save_settings_error(exc.error, current, body), url=exc.url, caller=exc.caller, verb=exc.verb, status_code=exc.status_code
+        )
+    except requests.RequestException as exc:
+        return _unanswered_settings_error("PUT", _SAVE_UNCONFIRMED, type(exc).__name__)
+    if _is_text_answer(answer) or answer.get("status") != "success":
+        return _unanswered_settings_error("PUT", _SAVE_UNCONFIRMED, "SEED's answer did not confirm the save")
+    return None
+
+
+def _expected_setting(key: str, sent: Any) -> Any:
+    """Return the value SEED should hold after saving ``sent``, comparable with ``_comparable_setting``."""
+    if key.startswith("new_user_email_") and not sent:
+        # SEED stores its default text for a blank invitation email setting.
+        return _UNCOMPARABLE
+    if key == "new_user_email_content" and isinstance(sent, str) and "{{sign_up_link}}" not in sent:
+        return sent + NEW_USER_EMAIL_SIGN_UP_LINE
+    if key in ORGANIZATION_SECRET_SETTINGS:
+        # SEED clears a credential sent as null, and trims every one but the password.
+        if sent is None:
+            return ""
+        if isinstance(sent, str) and key != "audit_template_password":
+            return sent.strip()
+    return _comparable_setting(key, sent)
 
 
 class SeedClientWrapper:
@@ -347,6 +640,174 @@ class SeedClient(SeedClientWrapper):
         }
         org = self.client.post(endpoint="organizations", json=payload)
         return org
+
+    def get_organization(self, brief: bool = False) -> dict:
+        """Return the current organization and its settings.
+
+        The full (not brief) organization includes the decrypted credentials in
+        ``ORGANIZATION_SECRET_SETTINGS``: on current SEED for users at the root access
+        level and superusers, and on SEED 3.4.1 and earlier for every member. Do not log
+        or display the result as is.
+
+        Args:
+            brief (bool, optional): Return only the organization's name, IDs, role,
+                display fields, and access level names. Defaults to False.
+
+        Returns:
+            dict: {
+                "name": "Example Organization",
+                "id": 1,
+                "property_display_field": "custom_id_1",
+                "display_meter_units": {"Electric - Grid": "kWh (thousand Watt-hours)", ...},
+                "geocoding_enabled": False,
+                "access_level_names": ["Agency", "Campus"],
+                "cycles": [{"name": "2024 Calendar Year", "cycle_id": 2, "num_properties": 0, "num_taxlots": 0}],
+                ...
+            }
+        """
+        return self.client.get(
+            self.client.org_id,
+            endpoint="organizations",
+            data_name="organization",
+            # SEED parses this with json.loads, so it must be lowercase
+            brief="true" if brief else "false",
+        )
+
+    def update_organization_settings(self, changes: dict[str, Any]) -> dict:
+        """Change some of the current organization's settings and leave the rest as they are.
+
+        SEED's ``PUT /api/v3/organizations/{id}/save_settings/`` is not a partial update:
+        it resets most settings that a request leaves out, for example turning geocoding
+        on and Audit Template sync off. This method therefore reads the full
+        organization, applies the changes to every setting in ``ORGANIZATION_SETTINGS``,
+        sends them all back, and reads the organization again to see what SEED kept.
+
+        - Credentials are sent back with the values SEED returned, which keeps them as
+          they are on every SEED version. They appear in the result only if ``changes``
+          includes them, and never in an error this method raises.
+        - Report axis options may be given as column IDs or as the column objects GET
+          returns; SEED is sent the IDs.
+        - SEED stores its default text for a blank invitation email setting, so those are
+          not checked for ``ignored``. It also adds a sign-up link line to
+          ``new_user_email_content`` on any save when the content has none.
+        - ``display_meter_units`` and ``display_meter_water_units`` changes are merged
+          into the current units, since SEED would otherwise replace the whole dict.
+        - SEED ignores some invalid values without an error, such as an unknown display
+          unit, so check ``ignored`` rather than assuming every change was made.
+        - Every request goes to the organization the client is set to when the method
+          starts, even if ``client.org_id`` changes meanwhile, for example through
+          ``get_org_by_name(..., set_org_id=True)`` on another thread.
+        - There is no locking: a change another user saves between the read and the
+          write is overwritten.
+
+        Args:
+            changes (dict): New values keyed by setting name, from
+                ``ORGANIZATION_SETTINGS`` or ``ORGANIZATION_WRITE_ONLY_SETTINGS``, such as
+                ``{"geocoding_enabled": False, "display_meter_units": {"Natural Gas": "therms"}}``.
+
+        Returns:
+            dict: {
+                "before": {"geocoding_enabled": True, ...},
+                "after": {"geocoding_enabled": False, ...},
+                "ignored": []
+            }. ``before`` and ``after`` hold only the changed settings. Write-only
+            settings cannot be read back, so they are in neither and never in ``ignored``.
+
+        Raises:
+            ValueError: If ``changes`` is empty, names an unknown setting, gives a meter
+                unit setting that is not a dict, gives a report axis option that is not
+                a column ID, or holds a value that cannot be sent as JSON, such as NaN.
+            SEEDError: If SEED does not return one of the settings, since saving
+                without it would reset it, or if reading, saving, or reading back the
+                settings fails. An error while reading says whether the settings were
+                saved, and keeps SEED's HTTP status but not its answer. A failed save's
+                error has SEED's message and HTTP status but never the request, and has a
+                fixed message in place of SEED's answer when that answer could include a
+                credential. A request that fails, such as with a ``ConnectionError``, or
+                an answer that is not the JSON SEED sends, such as a proxy's sign-in
+                page, an empty or 204 answer to the save, or a read that does not return
+                this organization with its report axis options and meter units in SEED's
+                form, gives a fixed message with the reason and no HTTP status; if that
+                happens while saving, the settings may or may not have been saved.
+        """
+        if not changes:
+            raise ValueError("changes must not be empty")
+        known = set(ORGANIZATION_SETTINGS) | set(ORGANIZATION_WRITE_ONLY_SETTINGS)
+        unknown = sorted(set(changes) - known)
+        if unknown:
+            raise ValueError(f"Unknown organization settings: {unknown}")
+        for key in ORGANIZATION_METER_UNIT_SETTINGS:
+            if key in changes and not isinstance(changes[key], dict):
+                raise ValueError(f"{key} must be a dict of meter type to unit")
+        for key in ORGANIZATION_AXIS_SETTINGS:
+            if key in changes:
+                _axis_column_ids(changes[key])
+        try:
+            # requests would fail to send such a value only after the credentials are read.
+            json.dumps(changes, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"changes must hold only values that can be sent as JSON: {exc}") from None
+
+        client = _settings_client(self.client)
+        current = _get_organization_or_error(client, "Could not read the organization's settings, so none were saved")
+        if isinstance(current, SEEDError):
+            raise current
+        missing = [key for key in ORGANIZATION_SETTINGS if key not in current]
+        if missing:
+            # ``current`` holds the organization's decrypted credentials.
+            del current
+            raise SEEDError(f"SEED did not return these organization settings, so saving would reset them: {missing}")
+
+        body = {key: current[key] for key in ORGANIZATION_SETTINGS}
+        # GET returns the report axis options as column objects, but save_settings expects column IDs
+        for key in ORGANIZATION_AXIS_SETTINGS:
+            body[key] = _axis_column_ids(body[key])
+
+        expected: dict[str, Any] = {}
+        for key, value in changes.items():
+            if key in ORGANIZATION_METER_UNIT_SETTINGS:
+                body[key] = {**(current[key] or {}), **value}
+            elif key in ORGANIZATION_AXIS_SETTINGS:
+                body[key] = _axis_column_ids(value)
+            else:
+                body[key] = value
+            expected[key] = _expected_setting(key, body[key])
+
+        readable = [key for key in changes if key not in ORGANIZATION_WRITE_ONLY_SETTINGS]
+        before = {key: current[key] for key in readable}
+        failure = _save_settings_or_error(client, body, current)
+        # Drop the credentials before anything else can see this frame.
+        del body, current
+        if failure is not None:
+            # ``before`` holds the current credentials that ``changes`` replaces.
+            del before
+            raise failure
+
+        after = _get_organization_or_error(client, "SEED saved the organization's settings, but they could not be read back")
+        if isinstance(after, SEEDError):
+            del before
+            raise after
+        return {
+            "before": before,
+            "after": {key: after.get(key) for key in readable},
+            "ignored": [
+                key for key in readable if expected[key] is not _UNCOMPARABLE and _comparable_setting(key, after.get(key)) != expected[key]
+            ],
+        }
+
+    def get_valid_meter_types_and_units(self) -> dict:
+        """Return the meter types SEED knows and the units each one may be displayed in.
+
+        These are the values allowed in the ``display_meter_units`` (``energy``) and
+        ``display_meter_water_units`` (``water``) organization settings.
+
+        Returns:
+            dict: {
+                "energy": {"Electric - Grid": ["kBtu (thousand Btu)", "kWh (thousand Watt-hours)", ...], ...},
+                "water": {"Potable Indoor": ["Gallons (US)", "kGal (thousand gallons) (US)", ...], ...}
+            }
+        """
+        return self.client.list(endpoint="valid_meter_types_and_units", data_name="all")
 
     def get_buildings(self, filters: dict | None = None) -> list[dict]:
         if filters is None:
@@ -1141,22 +1602,63 @@ class SeedClient(SeedClientWrapper):
         if not column_list_profile_id:
             raise ValueError(f"Could not find column list profile with name {column_list_profile_name} to run show only populated")
 
-        # {"cycle_id": 13, "inventory_type": "Property"}
-        # column_list_profiles/PK/show_populated/
-        payload: dict[str, Any] = {
-            "cycle_id": cycle_id,
-            "inventory_type": inventory_type,
-        }
-        result = self.client.put(
+        # SEED treats any inventory type other than "Property" as "Tax Lot"
+        return self.show_populated_columns(column_list_profile_id, cycle_id, "Property" if inventory_type == "Property" else "Tax Lot")
+
+    def get_column_list_profile(self, column_list_profile_id: int) -> dict:
+        """Return one column list profile by its ID.
+
+        Args:
+            column_list_profile_id (int): ID of the column list profile.
+
+        Returns:
+            dict: {
+                "id": 3,
+                "name": "Populated",
+                "profile_location": "List View Profile",
+                "inventory_type": "Property",
+                "columns": [{"id": 12, "column_name": "custom_id_1", "table_name": "PropertyState", "order": 1, "pinned": False}, ...],
+                "derived_columns": []
+            }
+        """
+        return self.client.get(int(column_list_profile_id), endpoint="column_list_profiles", data_name="data")
+
+    def show_populated_columns(self, column_list_profile_id: int, cycle_id: int, inventory_type: str = "Property") -> dict:
+        """Replace a column list profile's columns with the columns that have data in a cycle.
+
+        Wraps SEED's ``PUT /api/v3/column_list_profiles/{id}/show_populated/``. SEED changes
+        the profile in place and keeps no copy of its previous columns, so read it first
+        with ``get_column_list_profile`` if it may need restoring. A column counts as
+        populated when any record in the cycle has a value for it. The profile ends up
+        with every populated column of the ``inventory_type``'s table, so columns can be
+        added as well as removed, and columns of the other table are dropped. SEED does
+        not check that the cycle is in the organization or has any records: either way
+        the profile is left with no columns at all.
+
+        Args:
+            column_list_profile_id (int): ID of the column list profile to change.
+            cycle_id (int): ID of the cycle whose records decide which columns are kept.
+            inventory_type (str, optional): ``Property`` or ``Tax Lot``, which should match
+                the profile. SEED treats any other value as ``Tax Lot``. Defaults to
+                ``Property``.
+
+        Returns:
+            dict: the updated column list profile, shaped like ``get_column_list_profile``.
+
+        Raises:
+            ValueError: If ``inventory_type`` is not ``Property`` or ``Tax Lot``.
+        """
+        if inventory_type not in {"Property", "Tax Lot"}:
+            raise ValueError('inventory_type must be "Property" or "Tax Lot"')
+
+        return self.client.put(
             None,
             required_pk=False,
             endpoint="column_list_profiles_pk_show_populated",
-            json=payload,
-            url_args={"PK": column_list_profile_id},
+            data_name="data",
+            json={"cycle_id": int(cycle_id), "inventory_type": inventory_type},
+            url_args={"PK": int(column_list_profile_id)},
         )
-        print(result)
-
-        return result
 
     def search_buildings(
         self,
@@ -1482,6 +1984,44 @@ class SeedClient(SeedClientWrapper):
 
         return self.client.post(endpoint="cycles", data_name="cycles", json=post_data)
 
+    def update_cycle(self, cycle_id: int, cycle_name: str, start_date: date, end_date: date) -> dict:
+        """Rename a cycle or change its dates.
+
+        Wraps SEED's ``PUT /api/v3/cycles/{id}/``. SEED has no partial update for cycles,
+        so the name and both dates are always sent; pass the current values for any that
+        should stay the same. SEED does not check that the start is before the end, that
+        the name is unique, or that the cycle is empty, and it does not move inventory
+        that is already in the cycle.
+
+        Args:
+            cycle_id (int): ID of the cycle to update.
+            cycle_name (str): New (or current) name of the cycle.
+            start_date (date): New (or current) start date.
+            end_date (date): New (or current) end date.
+
+        Returns:
+            dict: {
+                'name': '2021 Calendar Year',
+                'start': '2021-01-01',
+                'end': '2022-01-01',
+                'organization': 1,
+                'user': None,
+                'id': 2
+            }
+
+        Raises:
+            ValueError: If the name is blank.
+        """
+        if not str(cycle_name).strip():
+            raise ValueError("cycle_name must not be blank")
+
+        put_data = {
+            "name": cycle_name,
+            "start": start_date.strftime("%Y-%m-%d"),
+            "end": end_date.strftime("%Y-%m-%d"),
+        }
+        return self.client.put(int(cycle_id), endpoint="cycles", data_name="cycles", json=put_data)
+
     def get_or_create_cycle(
         self,
         cycle_name: str,
@@ -1519,9 +2059,7 @@ class SeedClient(SeedClientWrapper):
         counts = Counter(cycle_names)
         for i_cycle_name, count in counts.items():
             if count > 1:
-                msg = f"More than one cycle named '{i_cycle_name}' exists [found {count}]. Using the first one."
-                logger.warning(msg)
-                print(msg)
+                logger.warning(f"More than one cycle named '{i_cycle_name}' exists [found {count}]. Using the first one.")
 
         selected = None
         for cycle in cycles:
@@ -1923,17 +2461,185 @@ class SeedClient(SeedClientWrapper):
             json={"mappings": mappings},
         )
 
-    def get_columns(self) -> dict:
+    def get_columns(self, inventory_type: str | None = None, display_units: bool = True) -> dict:
         """Get the list of columns
+
+        The list always holds the columns of both tables. Two SEED behaviors change the
+        ``display_name`` values it returns:
+
+        - Columns of the other table than ``inventory_type`` (which SEED defaults to
+          ``property``) have the table appended, such as ``"Custom ID 1 (Tax Lot)"``.
+        - With ``display_units``, area, EUI, GHG, and water columns have their units
+          appended. Pass ``display_units=False`` to get the stored display names, for
+          example before comparing or writing them back.
+
+        Args:
+            inventory_type (str, optional): ``property`` or ``taxlot``. Defaults to SEED's
+                default, ``property``.
+            display_units (bool, optional): Append display units to display names.
+                Defaults to True.
 
         Returns:
             dict: {
                     "status": "success",
                     "columns: [{...}]
                   }
+
+        Raises:
+            ValueError: If ``inventory_type`` is not ``property`` or ``taxlot``.
         """
-        result = self.client.list(endpoint="columns")
+        params: dict[str, str] = {}
+        if inventory_type is not None:
+            if inventory_type not in {"property", "taxlot"}:
+                raise ValueError('inventory_type must be "property" or "taxlot"')
+            params["inventory_type"] = inventory_type
+        if not display_units:
+            # SEED parses this with json.loads, so it must be lowercase
+            params["display_units"] = "false"
+        result = self.client.list(endpoint="columns", **params)
         return result
+
+    def create_column(
+        self,
+        column_name: str,
+        table_name: str = "PropertyState",
+        display_name: str | None = None,
+        column_description: str | None = None,
+        data_type: str = "string",
+    ) -> dict:
+        """Create an extra data column.
+
+        Wraps SEED's ``POST /api/v3/columns/``. Unlike ``create_extra_data_column``, this
+        takes the table name directly and does not look for an existing column first, so
+        check ``get_columns`` before calling it. Current SEED rejects a ``column_name``
+        that already exists in the table, extra data or not, with a 400. Released SEED
+        (3.4.1 and earlier) creates an extra data column named like a built-in one, which
+        then breaks the column list, and answers an exact duplicate with a 500.
+
+        Args:
+            column_name (str): Name of the column, such as ``"Installation Code"``.
+            table_name (str, optional): ``PropertyState`` or ``TaxLotState``. Defaults to
+                ``PropertyState``.
+            display_name (str, optional): Name shown in SEED. Defaults to SEED's choice,
+                the column name.
+            column_description (str, optional): Description. Defaults to SEED's choice, the
+                column name.
+            data_type (str, optional): One of SEED's data types, such as ``string``,
+                ``integer``, ``number``, ``date``, ``boolean``, ``area``, or ``eui``.
+                Defaults to ``string``.
+
+        Returns:
+            dict: {
+                "id": 151,
+                "name": "Installation Code_151",
+                "table_name": "PropertyState",
+                "column_name": "Installation Code",
+                "display_name": "Installation Code",
+                "data_type": "string",
+                "is_extra_data": True,
+                ...
+            }
+
+        Raises:
+            ValueError: If the column name is blank or the table name is not
+                ``PropertyState`` or ``TaxLotState``.
+        """
+        if not str(column_name).strip():
+            raise ValueError("column_name must not be blank")
+        if table_name not in {"PropertyState", "TaxLotState"}:
+            raise ValueError('table_name must be "PropertyState" or "TaxLotState"')
+
+        payload: dict[str, Any] = {
+            "column_name": column_name,
+            "table_name": table_name,
+            "data_type": data_type,
+        }
+        if display_name is not None:
+            payload["display_name"] = display_name
+        if column_description is not None:
+            payload["column_description"] = column_description
+        return self.client.post(endpoint="columns", data_name="column", json=payload)
+
+    def update_columns(self, table_name: str, changes: dict[int, dict[str, Any]]) -> dict:
+        """Start updating attributes of several columns at once.
+
+        Wraps SEED's ``POST /api/v3/columns/update_multiple/``, which the column settings
+        and matching criteria pages use. It returns right away with a progress dict; SEED
+        saves the changes in a background task, so poll ``get_progress`` with its
+        ``progress_key`` and then re-read the columns to confirm them.
+
+        Things SEED does not check before it returns:
+
+        - Attribute names. An unknown name, such as ``displayName``, is silently ignored.
+        - That each column belongs to ``table_name``.
+        - Rules that fail during the save, such as an extra data column becoming a
+          matching criterion. The task then stops part way, and its progress never
+          finishes.
+
+        Changing ``is_matching_criteria`` affects only later imports and matching. It
+        does not re-match the inventory already in SEED.
+
+        SEED does not stop a second update of the same columns while the first is still
+        saving. Both use the same progress key, so the second resets it and the first
+        can then mark it done early. Wait for an update to finish before starting
+        another one for the same columns.
+
+        Args:
+            table_name (str): ``PropertyState`` or ``TaxLotState``.
+            changes (dict): Attribute changes keyed by column ID, such as
+                ``{12: {"display_name": "RPUID"}, 15: {"is_matching_criteria": True}}``.
+
+        Returns:
+            dict: {
+                "status": "not-started",
+                "progress": 0,
+                "progress_key": ":1:SEED:update_multiple_columns:PROG:1-12-15",
+                "func_name": "update_multiple_columns",
+                ...
+            }
+
+        Raises:
+            ValueError: If the table name is invalid or a change is not a dict.
+            SEEDError: If SEED was starting another update of the same columns at the
+                same moment.
+        """
+        if table_name not in {"PropertyState", "TaxLotState"}:
+            raise ValueError('table_name must be "PropertyState" or "TaxLotState"')
+        if not changes:
+            raise ValueError("changes must not be empty")
+        payload_changes: dict[str, dict[str, Any]] = {}
+        for column_id, column_changes in changes.items():
+            if not isinstance(column_changes, dict) or not column_changes:
+                raise ValueError(f"changes for column {column_id} must be a non-empty dict")
+            payload_changes[str(int(column_id))] = column_changes
+
+        result = self.client.post(
+            endpoint="columns_update_multiple",
+            data_name="all",
+            json={"table_name": table_name, "changes": payload_changes},
+        )
+        # SEED answers a request that arrives while it is starting another update of the
+        # same columns with {"error": "locked", ...} and a 200, which looks like success.
+        if isinstance(result, dict) and result.get("error") == "locked":
+            raise SEEDError("SEED was starting another update of these columns; try again in a moment")
+        return result
+
+    def get_matching_criteria_columns(self) -> dict:
+        """Return the names of the columns SEED matches records on, by table.
+
+        Returns:
+            dict: {
+                "PropertyState": ["custom_id_1", "pm_property_id"],
+                "TaxLotState": ["custom_id_1", "jurisdiction_tax_lot_id"]
+            }. A table with no matching criteria is left out.
+        """
+        return self.client.get(
+            None,
+            required_pk=False,
+            endpoint="organizations_matching_criteria_columns",
+            url_args={"PK": self.client.org_id},
+            data_name="all",
+        )
 
     def create_extra_data_column(
         self,
@@ -2795,6 +3501,26 @@ class SeedClient(SeedClientWrapper):
             include_org_id_query_param=True,
         )
 
+    def get_organization_access_level_descendant_tree(self) -> dict:
+        """Return the part of the accountability hierarchy at and below the connected user's own instance.
+
+        ``access_level_names`` starts at the user's own level and ends at the deepest
+        level that has instances below the user, so its first name is the organization's
+        first level name only for a user at the root instance. Such a user sees the whole
+        hierarchy; any other user sees only their branch of it.
+
+        Returns:
+            dict: {"access_level_names": ["Installation", "Site"], "access_level_tree": [{"id": ..., "name": ...,
+                "path": {...}, "children": [...]}]}
+        """
+        return self.client.get(
+            None,
+            required_pk=False,
+            endpoint="organizations_access_level_descendant_tree",
+            url_args={"PK": self.client.org_id},
+            data_name="all",
+        )
+
     @staticmethod
     def _flatten_access_level_tree(nodes: list[dict]) -> list[dict]:
         """Return every accountability-hierarchy node in depth-first order."""
@@ -3074,6 +3800,65 @@ class SeedClient(SeedClientWrapper):
             endpoint="update_org_access_level_names",
             json={"access_level_names": access_level_names},
             url_args={"PK": self.client.org_id},
+        )
+
+    def add_access_level_instance(self, parent_id: int, name: str) -> dict:
+        """Add one instance to the accountability hierarchy, under an existing instance.
+
+        Wraps SEED's ``POST /api/v3/organizations/{id}/access_levels/add_instance/``. The
+        parent must be above the deepest named level. Newer SEED versions reject a name
+        that a sibling already has; older ones create a second instance with it.
+
+        Args:
+            parent_id (int): ID of the access level instance to add the new one under.
+            name (str): Name of the new instance.
+
+        Returns:
+            dict: the whole hierarchy after the change, shaped like
+                ``get_organization_access_level_tree``.
+
+        Raises:
+            ValueError: If the name is blank.
+        """
+        if not str(name).strip():
+            raise ValueError("name must not be blank")
+
+        return self.client.post(
+            endpoint="organizations_access_level_add_instance",
+            data_name="all",
+            json={"parent_id": int(parent_id), "name": name},
+            url_args={"PK": self.client.org_id},
+        )
+
+    def rename_access_level_instance(self, access_level_instance_id: int, name: str) -> dict:
+        """Rename one instance of the accountability hierarchy.
+
+        Wraps SEED's ``PUT /api/v3/organizations/{id}/access_levels/{instance id}/edit_instance/``.
+        SEED rewrites the ``path`` of the instance and every instance below it. Inventory
+        files match instances by their exact names, so files written with the old name
+        stop matching. In particular, the root instance's name must be the value of the
+        first level's column in inventory files that carry hierarchy columns.
+
+        Args:
+            access_level_instance_id (int): ID of the instance to rename.
+            name (str): New name.
+
+        Returns:
+            dict: {"status": "success"}
+
+        Raises:
+            ValueError: If the name is blank.
+        """
+        if not str(name).strip():
+            raise ValueError("name must not be blank")
+
+        return self.client.put(
+            None,
+            required_pk=False,
+            endpoint="organizations_access_level_edit_instance",
+            data_name="all",
+            json={"name": name},
+            url_args={"ORG_ID": self.client.org_id, "PK": int(access_level_instance_id)},
         )
 
     def update_organizations_access_level_instances(self, file: str | Path):
