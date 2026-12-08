@@ -35,7 +35,9 @@ services:
       - SEED_ADMIN_USER=user@seed-platform.org
       - SEED_ADMIN_PASSWORD=super-secret-password
       - SEED_ADMIN_ORG=default
-      - SECRET_KEY=ARQV8qGuJKH8sGnBf6ZeEdJQRKLTUhsvEcp8qG9X9sCPXvGLhdxqnNXpZcy6HEyf
+      # SEED refuses to start with a published key, so generate one, e.g.,
+      # export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')"
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key of your own}
       - DJANGO_SETTINGS_MODULE=config.settings.docker
       # Recaptcha for testing:
       # https://developers.google.com/recaptcha/docs/faq#id-like-to-run-automated-tests-with-recaptcha.-what-should-i-do
@@ -63,7 +65,8 @@ services:
       - POSTGRES_PORT=5432
       - POSTGRES_USER=seed
       - POSTGRES_PASSWORD=super-secret-password
-      - SECRET_KEY=ARQV8qGuJKH8sGnBf6ZeEdJQRKLTUhsvEcp8qG9X9sCPXvGLhdxqnNXpZcy6HEyf
+      # must match the web container's SECRET_KEY
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key of your own}
       - DJANGO_SETTINGS_MODULE=config.settings.docker
       # fix to only one worker for tests, otherwise jobs can clash -- at least we are seeing
       # something strange
