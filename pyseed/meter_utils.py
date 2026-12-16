@@ -112,19 +112,19 @@ def _number(value: Any, field: str) -> float:
 
 
 def _meter_types_by_field(meters: Any) -> dict[str, str]:
-    """{usage field: meter type} for a meter list, by SEED's field name, alias, and type."""
+    """{usage field: meter type} for a meter list, by SEED's field name and by the type alone.
+
+    Aliases are left out. SEED never names a usage field by one, and they are free text, so an
+    alias that reads like another meter's field would count that meter's usage as the wrong fuel.
+    """
     meter_types: dict[str, str] = {}
     for meter in meters if isinstance(meters, list) else []:
         if not isinstance(meter, dict) or not meter.get("type"):
             continue
         meter_type = str(meter["type"])
-        names = [meter_type, meter.get("alias")]
-        if meter.get("source") is not None and meter.get("source_id") is not None:
-            # SEED names a meter's usage field "{type} - {source} - {source_id}".
-            names.append(f"{meter_type} - {meter['source']} - {meter['source_id']}")
-        for name in names:
-            if name:
-                meter_types.setdefault(str(name), meter_type)
+        meter_types[meter_type] = meter_type
+        # SEED names a meter's usage field "{type} - {source} - {source_id}", with "None" for a missing part.
+        meter_types[f"{meter_type} - {meter.get('source')} - {meter.get('source_id')}"] = meter_type
     return meter_types
 
 
@@ -137,7 +137,7 @@ _METER_TYPES_LONGEST_FIRST = sorted(
 def _meter_type_of_field(field: str, meter_types: dict[str, str]) -> str | None:
     if field in meter_types:
         return meter_types[field]
-    return next((meter_type for meter_type in _METER_TYPES_LONGEST_FIRST if field.startswith(f"{meter_type} - ")), None)
+    return next((meter_type for meter_type in _METER_TYPES_LONGEST_FIRST if f"{field} - ".startswith(f"{meter_type} - ")), None)
 
 
 def _fuel(meter_type: str) -> str | None:
@@ -266,7 +266,7 @@ def annual_energy_from_meter_data(
     ``country`` ("US" or "CAN", see ``meter_country``) picks the factor table; without it,
     US factors are used, with a warning when a unit's Canadian factor differs. A usage field
     is matched to its meter type by SEED's field name, ``"{type} - {source} - {source_id}"``,
-    or by a meter's alias or type.
+    or by the type alone, and never by a meter's alias, which SEED does not name fields by.
 
     An answer without ``column_defs`` is taken to be in SEED's default display units, kWh for
     electricity (at py-seed's earlier 3.412 kBtu per kWh, not SEED's 3.41) and kBtu for natural

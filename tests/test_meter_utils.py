@@ -44,7 +44,7 @@ def test_annual_energy_from_meter_data_uses_latest_year_when_omitted() -> None:
 
     assert result["year"] == 2021
     assert "No meter year was supplied; the latest available year was selected." in result["warnings"]
-    # The reading is keyed by the meter's alias, which is matched to its type.
+    # "Electric" is itself a SEED meter type.
     assert result["energy_kbtu"]["electricity"] == pytest.approx(2 * 3.412)
 
 
@@ -102,6 +102,56 @@ def test_annual_energy_matches_usage_to_meters_by_seeds_field_name_not_their_ali
 
     for result in (with_meters, without_meters):
         assert result["energy_kbtu"] == {"electricity": 3412.0, "natural_gas": 200.0, "total": 3612.0}
+        assert [used["meter_type"] for used in result["meters_used"]] == ["Electric - Grid", "Natural Gas"]
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["listed", "reversed"])
+@pytest.mark.parametrize(
+    ("electric_alias", "gas_alias"),
+    [(GAS_FIELD, "Boiler gas"), ("Main electric", ELECTRIC_FIELD), (GAS_FIELD, ELECTRIC_FIELD), ("Natural Gas", "Electric - Grid")],
+)
+def test_annual_energy_ignores_an_alias_that_reads_like_another_meters_field(electric_alias: str, gas_alias: str, reverse: bool) -> None:
+    meters = [{**METERS[0], "alias": electric_alias}, {**METERS[1], "alias": gas_alias}]
+    if reverse:
+        meters.reverse()
+    usage = seed_year_usage(
+        [{"year": 2022, ELECTRIC_FIELD: 100, GAS_FIELD: 1000}],
+        {ELECTRIC_FIELD: "kBtu (thousand Btu)", GAS_FIELD: "kBtu (thousand Btu)"},
+    )
+
+    result = annual_energy_from_meter_data({"meters": meters, "usage": usage})
+
+    assert result["energy_kbtu"] == {"electricity": 100.0, "natural_gas": 1000.0, "total": 1100.0}
+    assert [used["meter_type"] for used in result["meters_used"]] == ["Electric - Grid", "Natural Gas"]
+
+
+def test_annual_energy_ignores_an_alias_that_reads_like_the_field_of_a_meter_not_listed() -> None:
+    meters = [{**METERS[0], "alias": GAS_FIELD}]
+    usage = seed_year_usage([{"year": 2022, GAS_FIELD: 1000}], {GAS_FIELD: "kBtu (thousand Btu)"})
+
+    result = annual_energy_from_meter_data({"meters": meters, "usage": usage})
+
+    assert result["energy_kbtu"] == {"electricity": 0.0, "natural_gas": 1000.0, "total": 1000.0}
+
+
+def test_an_alias_does_not_hide_that_a_gas_unit_needs_the_country() -> None:
+    # kcf has a factor for natural gas, which differs by country, and none for electricity.
+    meters = [{**METERS[0], "alias": GAS_FIELD}, METERS[1]]
+    usage = seed_year_usage([{"year": 2022, GAS_FIELD: 1}], {GAS_FIELD: "kcf (thousand cubic feet)"})
+
+    assert meter_usage_needs_country({"meters": meters, "usage": usage})
+
+
+@pytest.mark.parametrize(("source", "source_id"), [(None, None), ("Manual Entry", None), ("Manual Entry", "")])
+def test_annual_energy_matches_a_meter_without_a_source_or_source_id(source: str | None, source_id: str | None) -> None:
+    # py-seed does not know this type, so without the meter list its usage would be read as plain "Electric".
+    meter = {"type": "Electric - Storage", "source": source, "source_id": source_id, "alias": "Battery"}
+    field = f"Electric - Storage - {source} - {source_id}"
+    usage = seed_year_usage([{"year": 2022, field: 1}], {field: "kBtu (thousand Btu)"})
+
+    warnings = annual_energy_from_meter_data({"meters": [meter], "usage": usage})["warnings"]
+
+    assert any("no kBtu factor for Electric - Storage meters" in warning for warning in warnings)
 
 
 @pytest.mark.parametrize(("country", "kbtu"), [("US", 1026.0), ("CAN", 1031.0)])
@@ -132,7 +182,7 @@ def test_annual_energy_without_a_country_uses_us_factors_and_says_so_when_they_d
 
 
 def test_annual_energy_leaves_out_usage_it_cannot_convert_and_says_why() -> None:
-    other_field = "Mystery Fuel - Manual Entry - 9"
+    other_field = "Electricity - Manual Entry - 9"  # SEED's type is "Electric"
     water_field = "Potable Indoor - Manual Entry - 3"
     usage = seed_year_usage(
         [{"year": 2022, ELECTRIC_FIELD: 7, GAS_FIELD: 3, other_field: 4, water_field: 100}],
