@@ -14,13 +14,14 @@ from csv import DictReader
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import requests
 from openpyxl import Workbook
 
 from pyseed.analyses import ANALYSIS_SERVICES
 from pyseed.exceptions import SEEDError, SEEDVersionError
-from pyseed.meter_utils import annual_energy_from_meter_data
+from pyseed.meter_utils import annual_energy_from_meter_data, meter_country, meter_usage_needs_country
 from pyseed.seed_client_base import SEEDReadWriteClient
 from pyseed.utils import read_map_file
 
@@ -125,6 +126,26 @@ ORGANIZATION_AXIS_SETTINGS = ("default_reports_x_axis_options", "default_reports
 
 # save_settings adds this line to new_user_email_content when the content has no sign-up link.
 NEW_USER_EMAIL_SIGN_UP_LINE = "\n\nSign up here: {{sign_up_link}}"
+
+# The most elements SEED's bulk element endpoint takes in one request.
+ELEMENTS_BULK_MAX = 1000
+
+
+def _bulk_elements_error(exc: SEEDError) -> SEEDError | SEEDVersionError:
+    """Return the error upsert_elements_bulk raises in place of a failed request, without the batch.
+
+    A SEED without the bulk endpoint answers 405 (its element lookup route takes "bulk" as an
+    element id) or 404 "Endpoint could not be found". The endpoint's own 404 means a property or
+    an existing element is outside the user's access level, so it stays a SEEDError.
+    """
+    if exc.status_code == 405 or (exc.status_code == 404 and exc.error == "Endpoint could not be found"):
+        return SEEDVersionError(
+            feature="bulk element upsert (POST /api/v3/elements/bulk/)",
+            required_version="develop from 2026-10-06 (commit 4cd160ea1); no release includes it yet",
+            reference="https://github.com/SEED-platform/seed/pull/5345",
+        )
+    # A SEEDError lists the request's arguments, which here are the whole batch.
+    return SEEDError(exc.error, url=exc.url, caller=exc.caller, verb=exc.verb, status_code=exc.status_code)
 
 
 def _axis_column_ids(options: list | None) -> list[int]:
@@ -2728,7 +2749,8 @@ class SeedClient(SeedClientWrapper):
         Note that meters are attached to the property (not the state nor the property view).
 
         Args:
-            property_id (int): property id to get the meters
+            property_id (int): the property VIEW id. SEED looks up the view's property, so every
+                view of the property returns the same meters.
 
         Returns:
             dict: [
@@ -2752,7 +2774,7 @@ class SeedClient(SeedClientWrapper):
         Args:
             property_view_id (int): property view id
             meter_type (str): Type of meter, based off the enums in the SEED Meter model
-            source (str): Of GreenButton, Portfolio Manager, or Custom Meter
+            source (str): "Manual Entry", "Portfolio Manager", "GreenButton", or "BuildingSync"
             source_id (str): Identifier, if GreenButton, then format is xpath like
 
         Returns:
@@ -2778,8 +2800,9 @@ class SeedClient(SeedClientWrapper):
         Args:
             property_view_id (int): property view id
             meter_type (str): Type of meter, based off the enums in the SEED Meter model
-            source (str): Of GreenButton, Portfolio Manager, or Custom Meter
+            source (str): "Manual Entry", "Portfolio Manager", "GreenButton", or "BuildingSync"
             source_id (str): Identifier, if GreenButton, then format is xpath like
+            connection_type (str): "Imported" (default) or "Exported"
 
         Returns:
             dict: meter object
@@ -2788,33 +2811,101 @@ class SeedClient(SeedClientWrapper):
         meter = self.get_meter(property_view_id, meter_type, source, source_id)
         if meter:
             return meter
-        else:
-            # create the meter
-            payload = {
-                "type": meter_type,
-                "source": source,
-                "source_id": source_id,
-                "connection_type": connection_type,
-            }
+        return self.create_meter(property_view_id, meter_type, source, source_id, connection_type=connection_type)
 
-            meter = self.client.post(endpoint="properties_meters", url_args={"PK": property_view_id}, json=payload)
+    def create_meter(
+        self,
+        property_view_id: int,
+        meter_type: str,
+        source: str,
+        source_id: str,
+        connection_type: str = "Imported",
+    ) -> dict:
+        """Create a meter on a property, without looking for an existing one.
 
-            return meter
+        Wraps SEED's ``POST /api/v3/properties/{property_view_id}/meters/``. The meter belongs to
+        the view's property, so every view of the property shares it. SEED never deduplicates
+        meters, so list them with ``get_meters`` first and match on type, source, and source_id,
+        as ``get_or_create_meter`` does. A meter with no readings makes SEED's yearly meter usage
+        fail for its property, so give it readings right away.
 
-    def delete_meter(self, property_view_id: int, meter_id: int) -> dict:
-        """Delete a meter from the property.
+        Args:
+            property_view_id (int): property view id
+            meter_type (str): SEED's display name for the type, such as ``"Electric - Grid"``.
+            source (str): ``"Manual Entry"``, ``"Portfolio Manager"``, ``"GreenButton"``, or ``"BuildingSync"``.
+            source_id (str): the meter's identifier within its source, such as a utility account
+                number, or ``""`` for none.
+            connection_type (str, optional): ``"Imported"`` (default) or ``"Exported"``. SEED's
+                other connection types need a service, and creating a meter with them fails.
+
+        Returns:
+            dict: the created meter, with its ``id``.
+
+        Raises:
+            ValueError: If ``meter_type`` or ``source`` is blank, ``source_id`` is not a string or has
+                surrounding whitespace (SEED trims it, so ``get_meter`` would never match the meter
+                again), or ``connection_type`` is not ``"Imported"`` or ``"Exported"``.
+            SEEDError: If SEED's answer has no meter id.
+        """
+        for name, value in (("meter_type", meter_type), ("source", source)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must not be blank")
+        if not isinstance(source_id, str) or source_id != source_id.strip():
+            raise ValueError('source_id must be a string without surrounding whitespace ("" for none)')
+        if connection_type not in {"Imported", "Exported"}:
+            raise ValueError('connection_type must be "Imported" or "Exported"')
+        payload = {"type": meter_type, "source": source, "source_id": source_id, "connection_type": connection_type}
+        meter = self.client.post(endpoint="properties_meters", url_args={"PK": property_view_id}, data_name="all", json=payload)
+        if not isinstance(meter, dict) or meter.get("id") is None:
+            raise SEEDError("SEED's answer to creating the meter has no meter id")
+        return meter
+
+    def delete_meter(self, property_view_id: int, meter_id: int) -> None:
+        """Delete a meter from the property, with all of its readings.
 
         Args:
             property_view_id (int): property view id
             meter_id (int): meter id
 
         Returns:
-            dict: status of the deletion
+            None: SEED answers with no content.
         """
         return self.client.delete(meter_id, endpoint="properties_meters", url_args={"PK": property_view_id})
 
-    def upsert_meter_readings_bulk(self, property_view_id: int, meter_id: int, data: list) -> dict:
+    def get_meter_readings(self, property_view_id: int, meter_id: int) -> list[dict]:
+        """Return every reading stored on a meter, as SEED stores it.
+
+        Wraps SEED's ``GET /api/v3/properties/{property_view_id}/meters/{meter_id}/readings/``. The
+        list is not paginated and is ordered by start time, then end time. Each reading's
+        ``reading`` is the stored value (kBtu for energy, kGal for water), with the
+        ``source_unit`` and ``conversion_factor`` it was written with; ``start_time`` and
+        ``end_time`` carry the SEED server's local UTC offset. SEED's ``units``,
+        ``converted_value``, and ``converted_units`` fields assume an electric meter.
+
+        Args:
+            property_view_id (int): property view id
+            meter_id (int): meter id
+
+        Returns:
+            list[dict]: the meter's readings.
+        """
+        readings = self.client.get(
+            None,
+            required_pk=False,
+            endpoint="properties_meters_reading",
+            url_args={"PK": property_view_id, "METER_PK": meter_id},
+            data_name="all",
+        )
+        if not isinstance(readings, list):
+            raise SEEDError("SEED's answer for the meter's readings is not a list")
+        return readings
+
+    def upsert_meter_readings_bulk(self, property_view_id: int, meter_id: int, data: list) -> list:
         """Upsert meter readings for a property's meter with the bulk method.
+
+        SEED matches each reading to a stored one by its exact start and end time and overwrites
+        that reading, and it stores ``reading`` as sent: send it already converted (see
+        ``pyseed.meter_utils.meter_conversion_factor``), with naive local start and end times.
 
         Args:
             property_view_id (int): property view id
@@ -2822,7 +2913,7 @@ class SeedClient(SeedClientWrapper):
             data (list): list of dictionaries of meter readings
 
         Returns:
-            dict: list of all meter reading objects
+            list: the readings SEED stored, in the order sent
         """
         # get the meter data for the property
         readings = self.client.post(
@@ -2833,10 +2924,13 @@ class SeedClient(SeedClientWrapper):
         return readings
 
     def create_element(self, property_id: int, data: dict[Any, Any]) -> dict:
-        """Upsert an element for a property.
+        """Create an element for a property.
+
+        This only creates: SEED answers an element id that already exists in the organization
+        with a 400. To create or update many elements, use ``upsert_elements_bulk``.
 
         Args:
-            property_id (int): property id
+            property_id (int): property id (not the property view id)
             data (dict[Any, Any]): dictionary of element data
 
         Returns:
@@ -2849,6 +2943,164 @@ class SeedClient(SeedClientWrapper):
             json=data,
         )
         return element
+
+    def get_property_elements(self, property_id: int) -> list[dict]:
+        """Return every element of a property.
+
+        Wraps SEED's ``GET /api/v3/properties/{property_id}/elements/``, which is not paginated.
+        ``property_id`` is the property id, not a property view id: elements belong to the
+        property, so every cycle's view shares them. ``get_property(view_id)["property"]["id"]``
+        gives the property id of a view.
+
+        Args:
+            property_id (int): property id
+
+        Returns:
+            list[dict]: the elements, each with ``id`` (the element id), ``code`` (its Uniformat
+            code), ``created``, ``modified``, ``description``, ``installation_date``,
+            ``condition_index``, ``remaining_service_life``, ``replacement_cost``,
+            ``manufacturing_date``, and ``extra_data``. They leave out ``property``, which is
+            ``property_id`` for all of them; ``get_element`` and ``get_elements`` include it.
+        """
+        elements = self.client.get(None, required_pk=False, endpoint="properties_elements", url_args={"PK": property_id}, data_name="all")
+        if not isinstance(elements, list):
+            raise SEEDError("SEED's answer for the property's elements is not a list")
+        return elements
+
+    def get_elements(self, page: int = 1, per_page: int = 25) -> dict:
+        """Return one page of the organization's elements.
+
+        Wraps SEED's ``GET /api/v3/elements/``. It covers the elements of the properties in the
+        user's access level and below, ordered by installation date, newest first.
+
+        Args:
+            page (int, optional): page number, from 1. Defaults to 1.
+            per_page (int, optional): elements per page. Defaults to 25.
+
+        Returns:
+            dict: {"page", "num_pages", "total", "has_next", "has_previous", "start", "end", "results": [...]}
+        """
+        if page < 1 or per_page < 1:
+            raise ValueError("page and per_page must be at least 1")
+        result = self.client.list(endpoint="elements", data_name="all", page=page, per_page=per_page)
+        if not isinstance(result, dict) or not isinstance(result.get("results"), list):
+            raise SEEDError("SEED's answer for the organization's elements is not a page of results")
+        return result
+
+    def get_element(self, element_id: str) -> dict | None:
+        """Return the organization's element with this id, or None if there is none.
+
+        Wraps SEED's ``GET /api/v3/elements/{element_id}/``. Element ids are unique in the
+        organization. SEED also answers None (404) for an element on a property outside the
+        user's access level.
+
+        Args:
+            element_id (str): the element id
+
+        Returns:
+            dict | None: the element, or None if SEED has no such element for this user.
+
+        Raises:
+            ValueError: If the id is blank, has surrounding whitespace, or contains "/" or ".", or is
+                "bulk" or "filter": SEED cannot look those up.
+        """
+        if not isinstance(element_id, str) or not element_id or element_id != element_id.strip():
+            raise ValueError("element_id must be a non-blank string without surrounding whitespace")
+        if "/" in element_id or "." in element_id or element_id in {"bulk", "filter"}:
+            raise ValueError(
+                f'SEED cannot look up element id {element_id!r}: ids with "/" or ".", and "bulk" and "filter", are not addressable'
+            )
+        try:
+            element = self.client.list(endpoint="elements_detail", url_args={"ELEMENT_ID": quote(element_id, safe="")}, data_name="all")
+        except SEEDError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        if not isinstance(element, dict):
+            raise SEEDError("SEED's answer for the element is not an element")
+        return element
+
+    def upsert_elements_bulk(self, elements: list[dict[str, Any]]) -> dict:
+        """Create or update up to 1000 elements in one request.
+
+        Wraps SEED's ``POST /api/v3/elements/bulk/``. SEED matches each item to an existing element
+        by its id, in the whole organization, and validates the whole batch before writing it in
+        one transaction, so a batch is written entirely or not at all.
+
+        Each item is ``{"property_id", "id", "code", ...}``: ``property_id`` is the property id
+        (not a view id), ``id`` the element id (at most 36 characters, unique in the
+        organization), and ``code`` a Uniformat code (see ``get_uniformat_codes``). Optional:
+        ``description``, ``installation_date`` and ``manufacturing_date`` ("YYYY-MM-DD"),
+        ``condition_index`` (0 to 100), ``remaining_service_life``, ``replacement_cost`` (0 or
+        more), and ``extra_data`` (a flat object).
+
+        An update replaces the element: optional fields left out of the item are cleared, and
+        ``extra_data`` is replaced, not merged. An item whose id belongs to an element on another
+        property moves that element to ``property_id``.
+
+        Only SEED develop builds from 2026-10-06 (commit 4cd160ea1) have this endpoint; no release
+        does yet, and those builds still report version 3.4.1.
+
+        Args:
+            elements (list[dict]): the items, 1 to 1000.
+
+        Returns:
+            dict: {"added": int, "updated": int}, as SEED counted them before writing.
+
+        Raises:
+            ValueError: If ``elements`` is empty, has more than 1000 items, holds an item that is
+                not a dict or has no id, an id with surrounding whitespace, or two items with the
+                same id, or cannot be sent as JSON.
+            SEEDVersionError: If the connected SEED has no bulk element endpoint.
+            SEEDError: If SEED refuses the batch. The error has SEED's message and HTTP status but not
+                the batch; a 404 means a property or an existing element is outside the user's access.
+        """
+        if not isinstance(elements, list) or not elements:
+            raise ValueError("elements must be a non-empty list")
+        if len(elements) > ELEMENTS_BULK_MAX:
+            raise ValueError(f"elements must have at most {ELEMENTS_BULK_MAX} items, not {len(elements)}")
+        seen: set[str] = set()
+        for index, item in enumerate(elements):
+            if not isinstance(item, dict) or item.get("id") is None:
+                raise ValueError(f"elements[{index}] must be a dict with an id")
+            element_id = str(item["id"])
+            if not element_id.strip() or element_id != element_id.strip():
+                raise ValueError(f"elements[{index}] has an id with surrounding whitespace or a blank id; SEED trims ids")
+            if element_id in seen:
+                raise ValueError(f"elements[{index}] repeats element id {element_id!r}")
+            seen.add(element_id)
+        try:
+            json.dumps(elements, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"elements must hold only values that can be sent as JSON: {exc}") from None
+
+        failure: SEEDError | SEEDVersionError | None = None
+        try:
+            answer = self.client.post(endpoint="elements_bulk", data_name="all", json=elements)
+        except SEEDError as exc:
+            failure = _bulk_elements_error(exc)
+        if failure is not None:
+            # Raised outside the except block, so the original error, which lists the whole batch, is not its context.
+            raise failure
+        if not isinstance(answer, dict) or not isinstance(answer.get("added"), int) or not isinstance(answer.get("updated"), int):
+            raise SEEDError("SEED's answer to the bulk element upsert does not say how many elements it added and updated")
+        return {"added": answer["added"], "updated": answer["updated"]}
+
+    def get_uniformat_codes(self) -> list[dict]:
+        """Return SEED's Uniformat codes, which element codes must be one of.
+
+        Wraps SEED's ``GET /api/v3/uniformat/``, which is not paginated or organization-specific.
+        Codes have 1, 3, 5, or 7 characters; a code's parent is the code without its last two
+        characters (one letter for level 2).
+
+        Returns:
+            list[dict]: each ``{"id": code, "category", "definition", "imperial_units", "metric_units",
+            "quantity_definition", "parent"}``.
+        """
+        codes = self.client.list(endpoint="uniformat", data_name="all")
+        if not isinstance(codes, list):
+            raise SEEDError("SEED's answer for the Uniformat codes is not a list")
+        return codes
 
     def get_meter_data(self, property_id, interval: str = "Exact", excluded_meter_ids: list | None = None):
         """Return the meter data from the property.
@@ -2872,8 +3124,21 @@ class SeedClient(SeedClientWrapper):
         property_id: int,
         year: int | None = None,
         excluded_meter_ids: list[int] | None = None,
+        country: str | None = None,
     ) -> dict[str, Any]:
-        """Return annual property meter totals normalized to kBtu by fuel."""
+        """Return a property's annual electricity and natural gas totals in kBtu.
+
+        SEED gives the yearly totals in the organization's display units, which are converted
+        back to kBtu with SEED's own factors (see ``annual_energy_from_meter_data``). When a
+        unit's factor depends on the country and ``country`` ("US" or "CAN") is not given, it
+        is read from the organization's ``thermal_conversion_assumption``.
+
+        Args:
+            property_id (int): ID of the property view.
+            year (int, optional): Year to return; the latest available year by default.
+            excluded_meter_ids (list[int], optional): Meter IDs to leave out.
+            country (str, optional): "US" or "CAN", to skip reading the organization.
+        """
         meter_data = {
             "meters": self.get_meters(property_id),
             "usage": self.get_meter_data(
@@ -2882,7 +3147,25 @@ class SeedClient(SeedClientWrapper):
                 excluded_meter_ids=excluded_meter_ids or [],
             ),
         }
-        return annual_energy_from_meter_data(meter_data, year=year)
+        if country is None and meter_usage_needs_country(meter_data):
+            country = self._meter_country()
+        return annual_energy_from_meter_data(meter_data, year=year, country=country)
+
+    def _meter_country(self) -> str:
+        """The organization's meter factor country ("US" or "CAN"), from its ``thermal_conversion_assumption``."""
+        # Read in its own call, so the full organization is gone before a refused value raises.
+        return meter_country(self._thermal_conversion_assumption())
+
+    def _thermal_conversion_assumption(self) -> Any:
+        """The organization's ``thermal_conversion_assumption``, 1 (US) when it has none.
+
+        Only the full organization has the setting. It also holds the organization's decrypted
+        credentials, so nothing else of it is kept.
+        """
+        organization = self.get_organization(brief=False)
+        assumption = organization.get("thermal_conversion_assumption") if isinstance(organization, dict) else None
+        # SEED's default is 1 (US).
+        return 1 if assumption is None else assumption
 
     def start_save_data(self, import_file_id: int, multiple_cycle_upload: bool = False) -> dict:
         """start the background process to save the data file to the database.
