@@ -22,7 +22,7 @@ from openpyxl import Workbook
 from pyseed.analyses import ANALYSIS_SERVICES
 from pyseed.exceptions import SEEDError, SEEDVersionError
 from pyseed.meter_utils import annual_energy_from_meter_data, meter_country, meter_usage_needs_country
-from pyseed.seed_client_base import SEEDReadWriteClient
+from pyseed.seed_client_base import SEEDReadWriteClient, _URLArgError
 from pyseed.utils import read_map_file
 
 logger = logging.getLogger(__name__)
@@ -2321,6 +2321,8 @@ class SeedClient(SeedClientWrapper):
         while True:
             try:
                 progress_result = self.get_progress(progress_key)
+            except _URLArgError:  # retrying cannot fix the key
+                raise
             except Exception:  # noqa: BLE001
                 logger.error("Other unknown exception caught")
                 progress_result = None

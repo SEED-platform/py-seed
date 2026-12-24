@@ -21,6 +21,8 @@ caching.
 """
 
 import inspect
+import re
+from urllib.parse import unquote
 
 import requests
 
@@ -138,12 +140,31 @@ def _set_default(obj, key, val, required=True):
     return val
 
 
+# [scheme://]authority, then the path, then any query and fragment
+_URL_PARTS = re.compile(r"((?:[A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*)([^?#]*)(.*)", re.DOTALL)
+
+
+class _URLArgError(ValueError):
+    """A url_args value that would change the structure of the URL path"""
+
+
+def _url_segment(key, value):
+    """Return value as one path segment, refusing one that would not stay one segment"""
+    segment = str(value)
+    # "%3F" and "%23" stay inside their segment, and get_element sends ids that way
+    decoded = unquote(segment)
+    if any(char in "?#" or not char.isprintable() for char in segment) or decoded in ("", ".", "..") or "/" in decoded or "\\" in segment:
+        raise _URLArgError(f"Invalid url_args value for {key}: it must be a single URL path segment")
+    return segment
+
+
 def _replace_url_args(url, url_args):
-    """Replace any custom string URL items with values in args"""
-    if url_args:
-        for key, value in url_args.items():
-            url = url.replace(f"/{key}/", f"/{value}/")
-    return url
+    """Replace whole segments of the URL path that match a key in url_args with its value"""
+    if not url_args:
+        return url
+    values = {key: _url_segment(key, value) for key, value in url_args.items()}
+    _, base, path, rest, *_ = _URL_PARTS.split(url)
+    return base + "/".join(values.get(segment, segment) if segment else "" for segment in path.split("/")) + rest
 
 
 class SEEDBaseClient(JSONAPI):
