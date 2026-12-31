@@ -4,6 +4,7 @@ See also https://github.com/seed-platform/py-seed/main/LICENSE
 """
 
 import copy
+import io
 import json
 import logging
 import math
@@ -159,7 +160,7 @@ def _axis_column_ids(options: list | None) -> list[int]:
         return []
     if not isinstance(options, (list, tuple)):
         # ValueError like every other invalid option, which is what update_organization_settings documents.
-        raise ValueError(f"Report axis options must be a list of column IDs or columns, not {type(options).__name__}")  # noqa: TRY004
+        raise ValueError(f"Report axis options must be a list of column IDs or columns, not {type(options).__name__}")
     ids: list[int] = []
     for option in options:
         value = option.get("id") if isinstance(option, dict) else option
@@ -1330,7 +1331,9 @@ class SeedClient(SeedClientWrapper):
         # NOTE: this seems to be the call that OEP uses (returns property and labels dictionaries)
         return self.client.get(property_view_id, endpoint="properties", data_name="properties")
 
-    def get_site_eui_benchmark_data(self, dataset: str = "category", output_format: str = "json") -> dict | str:
+    def get_site_eui_benchmark_data(
+        self, dataset: str = "category", output_format: str = "json", year_reported: int | None = None
+    ) -> dict | str:
         """Return ENERGY STAR site EUI benchmark data.
 
         Uses the ``benchmark_data/site_eui`` endpoint proposed in
@@ -1341,9 +1344,16 @@ class SeedClient(SeedClientWrapper):
         Args:
             dataset (str): ``category`` or ``subcategory`` benchmark dataset.
             output_format (str): ``json`` or ``csv``.
+            year_reported (int, optional): the year the buildings reported, such as 2023. Defaults to
+                the most recent year SEED has. The JSON payload lists every year in ``available_years``,
+                and SEED refuses a year it does not have.
 
         Returns:
             dict | str: JSON response payload for ``json`` format, or CSV string for ``csv`` format.
+
+        Raises:
+            SEEDVersionError: if SEED answers with another year than ``year_reported``, as a SEED from
+                before it had more than one year does.
         """
         if dataset not in {"category", "subcategory"}:
             raise ValueError("dataset must be either 'category' or 'subcategory'")
@@ -1357,29 +1367,43 @@ class SeedClient(SeedClientWrapper):
             inclusive=False,
         )
 
-        request_params = {
+        request_params: dict[str, Any] = {
             "endpoint": "benchmark_data_site_eui",
             "data_name": "all",
             "dataset": dataset,
         }
         if output_format != "json":
             request_params["output_format"] = output_format
+        if year_reported is not None:
+            request_params["year_reported"] = year_reported
 
         result = self.client.list(**request_params)
         if output_format == "csv" and isinstance(result, dict):
             content = result.get("content")
             if isinstance(content, (bytes, bytearray)):
-                return content.decode("utf-8")
+                result = content.decode("utf-8")
+
+        if year_reported is not None:
+            # A SEED without this parameter ignores it and sends the only year it has.
+            rows = result.get("data") if isinstance(result, dict) else DictReader(io.StringIO(result))
+            first_row = next(iter(rows or []), None)
+            if first_row is not None and str(first_row.get("year_reported")) != str(year_reported):
+                raise SEEDVersionError(
+                    feature="get_site_eui_benchmark_data(year_reported=...)",
+                    required_version="that has the benchmark data of more than one year",
+                    current_version=".".join(str(part) for part in self._connected_seed_version()),
+                )
         return result
 
-    def get_site_eui_benchmark_data_as_json(self, dataset: str = "category") -> dict:
+    def get_site_eui_benchmark_data_as_json(self, dataset: str = "category", year_reported: int | None = None) -> dict:
         """Return ENERGY STAR site EUI benchmark data as JSON.
 
         Requires a SEED version newer than 3.4.0 (SEED-platform/seed#5270, not yet
         merged as of writing); raises ``SEEDVersionError`` otherwise, via
-        ``get_site_eui_benchmark_data``.
+        ``get_site_eui_benchmark_data``. ``year_reported`` defaults to the most recent
+        year SEED has.
         """
-        result = self.get_site_eui_benchmark_data(dataset=dataset)
+        result = self.get_site_eui_benchmark_data(dataset=dataset, year_reported=year_reported)
         if isinstance(result, dict):
             return result
         raise ValueError("Expected JSON response from benchmark data endpoint")
