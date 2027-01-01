@@ -160,7 +160,7 @@ def _axis_column_ids(options: list | None) -> list[int]:
         return []
     if not isinstance(options, (list, tuple)):
         # ValueError like every other invalid option, which is what update_organization_settings documents.
-        raise ValueError(f"Report axis options must be a list of column IDs or columns, not {type(options).__name__}")
+        raise ValueError(f"Report axis options must be a list of column IDs or columns, not {type(options).__name__}")  # noqa: TRY004
     ids: list[int] = []
     for option in options:
         value = option.get("id") if isinstance(option, dict) else option
