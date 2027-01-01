@@ -271,3 +271,58 @@ def test_require_min_seed_version_exclusive_rejects_equal_version() -> None:
 
     with pytest.raises(SEEDVersionError, match=r"> 3\.4\.0"):
         client._require_min_seed_version((3, 4, 0), feature="some_feature", inclusive=False)
+
+
+class BenchmarkClient:
+    """Answers the benchmark data endpoint with rows of one year, whatever is asked for."""
+
+    def __init__(self, year: int) -> None:
+        self.year = year
+        self.calls: list[dict] = []
+
+    def list(self, **kwargs):
+        self.calls.append(kwargs)
+        if kwargs.get("output_format") == "csv":
+            return {"status": "success", "content": f"building_type,year_reported\nAll,{self.year}\n".encode()}
+        return {"status": "success", "data": [{"building_type": "All", "year_reported": self.year}]}
+
+
+def _benchmark_client(year: int):
+    fake_api_client = BenchmarkClient(year)
+    client = _seed_client_with(fake_api_client)
+    client._cached_seed_version = (3, 5, 1)
+    return client, fake_api_client
+
+
+def test_get_site_eui_benchmark_data_leaves_the_default_year_to_the_server() -> None:
+    client, fake_api_client = _benchmark_client(2024)
+
+    client.get_site_eui_benchmark_data()
+
+    assert "year_reported" not in fake_api_client.calls[0]
+
+
+@pytest.mark.parametrize("output_format", ["json", "csv"])
+def test_get_site_eui_benchmark_data_requests_a_year(output_format: str) -> None:
+    client, fake_api_client = _benchmark_client(2022)
+
+    result = client.get_site_eui_benchmark_data(output_format=output_format, year_reported=2022)
+
+    assert fake_api_client.calls[0]["year_reported"] == 2022
+    assert "2022" in str(result)
+
+
+@pytest.mark.parametrize("output_format", ["json", "csv"])
+def test_get_site_eui_benchmark_data_refuses_another_year_than_requested(output_format: str) -> None:
+    client, _ = _benchmark_client(2023)
+
+    with pytest.raises(SEEDVersionError, match="more than one year"):
+        client.get_site_eui_benchmark_data(output_format=output_format, year_reported=2022)
+
+
+def test_get_site_eui_benchmark_data_as_json_requests_a_year() -> None:
+    client, fake_api_client = _benchmark_client(2022)
+
+    assert client.get_site_eui_benchmark_data_as_json(dataset="subcategory", year_reported=2022)["data"]
+    assert fake_api_client.calls[0]["dataset"] == "subcategory"
+    assert fake_api_client.calls[0]["year_reported"] == 2022
