@@ -793,7 +793,7 @@ dev = [
     { name = "pytest-order", specifier = "==1.5.0" },
     { name = "pytest-xdist", specifier = "==3.9.0" },
     { name = "testfixtures", specifier = ">=8.3.0" },
-    { name = "tox-uv-bare", specifier = "==1.40.0" },
+    { name = "tox-uv-bare", specifier = "==1.40.1" },
     { name = "twine", specifier = ">=6.2.0" },
     { name = "types-requests", specifier = ">=2.32.0.20250602" },
 ]
@@ -1099,15 +1099,15 @@ wheels = [
 
 [[package]]
 name = "tox-uv-bare"
-version = "1.40.0"
+version = "1.40.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "tox" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4a/53/56b0f7561f7cdd4c6f558f292da7b6e603363c90be2f491f3bfb481fb1ba/tox_uv_bare-1.40.0.tar.gz", hash = "sha256:83a0c119dd237a14eea514d827d54489343007dfcf5641c21cbe6eaca6925ed8", size = 49318, upload-time = "2026-12-17T23:58:15.082Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/70/93/0ca34dd98d0cbb72e70574dc78b52129321096e98af8bdd0c33096eb58b6/tox_uv_bare-1.40.1.tar.gz", hash = "sha256:48310bb3f9cf33570a4c88b8c492c006ffd9740a428ab916677e2c7c92d16e6e", size = 49945, upload-time = "2026-12-18T23:37:21.999Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/f2/1a7212281fa373aaebf5608821ec7c09b9a1762d7412b115a8a85184f920/tox_uv_bare-1.40.0-py3-none-any.whl", hash = "sha256:6e31543dc9d0f0a5aa501b98a56fb1b6fcff508253eef9ddcabc8b7333fb1b20", size = 87276, upload-time = "2026-12-17T23:58:13.706Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/d1/f0ab2e9095b7758980c32b1c7be3bd0f2560d6cfb5a025c4382aaf5450ed/tox_uv_bare-1.40.1-py3-none-any.whl", hash = "sha256:15cab89ed6f42260a338979bb9d4f939d8e1caf08c211bc63e86b7d3f1051975", size = 87460, upload-time = "2026-12-18T23:37:20.734Z" },
 ]
 
 [[package]]
